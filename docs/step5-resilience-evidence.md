@@ -53,6 +53,25 @@ race 5.3: 10 copies of one booking.completed -> credited once  PASS  1 payout_cr
 ALL PASS
 ```
 
+Rerun on `main` after the Step 5 merge (2026-12-04, commit `19baf6b`, Windows with Docker Desktop, Git Bash,
+fresh stack after `docker compose down -v`; order ids start at 8001 because it was the first run after boot):
+
+```
+gateway http://localhost:8080   day 2027-04-17   POST /intents timeout 2000 ms, 3 retries
+
+CASE                                                           RESULT DETAIL
+----                                                           ------ ------
+fault switch not reachable through the gateway                 PASS  /internal/faults 404, /api/internal/faults 404
+baseline: gateway booking                                      PASS  201, order 8001, 1 intent
+fault 1 drop: retried, intent saved exactly once               PASS  201, order 8002, 1 intent, 1 retry
+fault 2 delay (reply later than the timeout): saved once       PASS  201, order 8003, 1 intent, retry after 2000 ms timeout
+fault 3 down: 503 after the retries, order compensated         PASS  503 after 1s, order 8004 cancelled, 0 intents, 3 retries
+fault 3 down: slot released, booked again once Payments is back PASS  201, order 8005
+race 5.3: 10 copies of one booking.completed -> credited once  PASS  1 payout_credit, wallet +54570
+
+ALL PASS
+```
+
 **The script detects the failures it checks for.** It was also run against code without the fixes:
 
 | Images | Result |
