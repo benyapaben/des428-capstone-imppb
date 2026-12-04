@@ -9,6 +9,9 @@ export const config = Object.freeze({
   nodeEnv: NODE_ENV,
   port: parseInt(process.env.PORT, 10) || 4002,
   databaseUrl: process.env.DATABASE_URL || "postgres://postgres:postgres@localhost:5432/pay_db",
+  // Postgres cancels any one statement (lock waits included) that runs longer than this, so a stuck query
+  // fails and frees its pooled connection instead of holding it forever. 0 = no limit.
+  dbStatementTimeoutMs: intEnv("DB_STATEMENT_TIMEOUT_MS", 5000),
   // Step 3: user tokens are issued by Keycloak (RS256) and verified here against its JWKS: signature,
   // iss, aud, exp. The issuer is the same string inside and outside docker (KC_HOSTNAME is pinned).
   keycloakIssuer: process.env.KEYCLOAK_ISSUER || "http://localhost:8081/realms/edemand",
