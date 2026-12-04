@@ -8,7 +8,12 @@ let pool;
 
 export function getPool() {
   if (!pool) {
-    pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
+    pool = new pg.Pool({
+      connectionString: config.databaseUrl,
+      max: 10,
+      // Set on every connection the pool opens; Postgres answers error 57014 when a statement exceeds it.
+      statement_timeout: config.dbStatementTimeoutMs || undefined,
+    });
     // An idle pooled client emits 'error' when the server drops it (e.g. Postgres restarts). Without a
     // listener that is an unhandled 'error' event and kills the process; the pool discards the broken
     // client by itself, so logging is enough and the next query opens a fresh connection.
