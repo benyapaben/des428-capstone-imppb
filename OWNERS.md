@@ -41,7 +41,7 @@ Repository: https://github.com/benyapaben/des428-capstone-imppb
 
 | Link | What |
 |---|---|
-| [`4518aa5`](https://github.com/benyapaben/des428-capstone-imppb/commit/4518aa5) | RabbitMQ outbox relays, idempotent consumers, DLQ and the payment saga |
+| [`4518aa5`](https://github.com/benyapaben/des428-capstone-imppb/commit/4518aa54d147f3668f124605b0973fc576f73acd) | RabbitMQ outbox relays, idempotent consumers, DLQ and the payment saga |
 | [#14](https://github.com/benyapaben/des428-capstone-imppb/pull/14) | Step 4 evidence report (`docs/step4-evidence.md`) |
 
 ## D. Survive failure — Cooper
@@ -55,10 +55,10 @@ Repository: https://github.com/benyapaben/des428-capstone-imppb
 
 | Link | What |
 |---|---|
-| [`b767623`](https://github.com/benyapaben/des428-capstone-imppb/commit/b767623) | Baseline: the inherited monolith, unmodified |
+| [`b767623`](https://github.com/benyapaben/des428-capstone-imppb/commit/b7676235cdd6389acbd0161fae97301b2f629c95) | Baseline: the inherited monolith, unmodified |
 | [#16](https://github.com/benyapaben/des428-capstone-imppb/pull/16) | E1–E6: Jaeger / Prometheus / Grafana, traces in all three processes and across RabbitMQ, log correlation, RED metrics |
-| [#17](https://github.com/benyapaben/des428-capstone-imppb/pull/17), [`69139aa`](https://github.com/benyapaben/des428-capstone-imppb/commit/69139aa) | E7: Pact contracts and the `contracts.yml` workflow |
-| [`7a87d84`](https://github.com/benyapaben/des428-capstone-imppb/commit/7a87d84) | Step 6 evidence (`deploy/step6-evidence.sh`, `docs/step6-observability-evidence.md`), README Steps 3 and 6 |
+| [#17](https://github.com/benyapaben/des428-capstone-imppb/pull/17), [`69139aa`](https://github.com/benyapaben/des428-capstone-imppb/commit/69139aa9796a3225968f3e1b49022e7ddd722924) | E7: Pact contracts and the `contracts.yml` workflow (#17 merged into `feature/area-e`; the same commit reached `main` as `69139aa`) |
+| [`7a87d84`](https://github.com/benyapaben/des428-capstone-imppb/commit/7a87d84c06d1e066ce9b5bd6b3406b36013d7842) | Step 6 evidence (`deploy/step6-evidence.sh`, `docs/step6-observability-evidence.md`), README Steps 3 and 6 |
 
 ## Shared work
 
@@ -66,4 +66,4 @@ Repository: https://github.com/benyapaben/des428-capstone-imppb
 |---|---|---|
 | [#3](https://github.com/benyapaben/des428-capstone-imppb/pull/3) | Team docs: `CLAUDE.md`, Git workflow, step plan | Impact |
 | [#12](https://github.com/benyapaben/des428-capstone-imppb/pull/12), [#13](https://github.com/benyapaben/des428-capstone-imppb/pull/13) | Step 4 fixes: test regressions, consumers / publisher / DB pools hardened against outages | Impact |
-| [`a290aaa`](https://github.com/benyapaben/des428-capstone-imppb/commit/a290aaa) | Step 4 evidence report draft (in #14) | ไหม |
+| [`a290aaa`](https://github.com/benyapaben/des428-capstone-imppb/commit/a290aaa11e990c2db26d3bad341a858e1ebc65fe) | Step 4 evidence report draft (in #14) | ไหม |
