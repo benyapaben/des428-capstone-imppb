@@ -1,17 +1,218 @@
-# Bangkok Homeservice — a home-services marketplace monolith
+# Bangkok Homeservice — DES428 capstone, Team 5 (imppb)
 
 > Formerly **eDemand**. Only the course-facing name changed: inside the code the service, the
 > database file, the seed logins and the password below still say `edemand` / `eDemand`.
 
-A production-grade, **self-contained full-stack Next.js monolith** for the DES428 course
-(*Web Services and Service Architecture*). One process, one SQLite file, UI + API together. It is
-the sibling of `bangkok-ride`: same production bar (typed errors, zod validation, JWT auth, pino
-logging, idempotency, atomic conditional writes, real transactions, an outbox, deterministic
-reseed, `node:test` rigor) — but a **multi-vendor on-demand services marketplace** (cleaning,
-repair, beauty, appliance) instead of ride-hailing.
+A home-services marketplace, migrated from one Next.js + SQLite monolith to three services behind an
+nginx gateway: the monolith remnant, **Payments & Wallet** and **Notifications**, each with its own
+database, Keycloak for tokens, RabbitMQ for events, and Jaeger / Prometheus / Grafana to watch it.
+The architecture dossier is [`docs/dossier.md`](docs/dossier.md); who owns what is in
+[`OWNERS.md`](OWNERS.md). The Step sections below explain each part; the original monolith's own
+documentation follows from "What it is".
 
-Students run this as a monolith, feel where it strains, and use it as the system they migrate
-toward microservices. The bounded-context boundaries below **are** the future service seams.
+## Quick start
+
+**One command** (Docker with Compose v2, about 8 GB for Docker; ports 8080, 8081, 3000, 3001, 5672,
+15672, 9090 and 16686 free):
+
+```bash
+docker compose up -d --build --wait
+```
+
+`--wait` returns when every health check passes. Always pass `--build`: the images contain a copy of
+the source, so without it an old image runs old code.
+
+**Reset to first boot** (every database, queue and trace starts empty; the first booking is order 8001
+again):
+
+```bash
+docker compose down -v
+docker compose up -d --build --wait
+```
+
+**Open it**
+
+| Address | What | Login |
+|---|---|---|
+| http://localhost:8080 | the shop, through the gateway (the only way in) | seeded logins below |
+| http://localhost:8081/admin | Keycloak console | `admin` / `admin` |
+| http://localhost:15672 | RabbitMQ management | `guest` / `guest` |
+| http://localhost:16686 | Jaeger (traces) | none |
+| http://localhost:3001/d/edemand-red | Grafana RED dashboard | none (viewer), `admin` / `admin` to edit |
+| http://localhost:9090/targets | Prometheus scrape targets | none |
+
+**Seeded logins** (password for all: `eDemand-2026!`)
+
+| Role | Login |
+|---|---|
+| customer | `nong@example.com`, `somchai@example.com`, `aom@example.com` |
+| provider (approved) | `sparkle@example.com`, `fixit@example.com` |
+| provider (pending approval) | `glow@example.com` |
+| admin | `admin@edemand.test` |
+
+## The four demo scripts
+
+Each script talks to the running stack through the gateway, prints one row per check, and ends with
+`PASS` (exit 0) or `FAIL` (exit 1). Each books its own slots on a random future day, so they can be run
+again and in any order. They need bash, curl, node and Docker Compose; beat 3 also needs openssl.
+
+| Beat | Command | Shows | Time |
+|---|---|---|---|
+| 1 happy path | `bash scripts/beat1-happy-path.sh` | one booking paid and completed, across every boundary (B1–B8 on the dossier's map) | ~15 s |
+| 2 failure recovery | `bash scripts/beat2-failure-recovery.sh` | `POST /intents` survives a cut reply, a late reply and a down Payments, with exactly one intent each time | ~30 s |
+| 3 auth rejection | `bash scripts/beat3-auth-rejection.sh` | forged, wrong-audience and expired tokens get 401 from all three apps; the BOLA attack gets 403 | ~65 s (`SKIP_EXPIRY=1`: ~5 s) |
+| 4 find the trace | `bash scripts/beat4-find-the-trace.sh [trace id]` | one request as one trace in Jaeger across HTTP and RabbitMQ, the same id in all three apps' logs | ~20 s |
+
+**Expected output.** Recorded on 2026-12-05 after `docker compose down -v` and a fresh boot, running
+beats 1 → 3 in order (beat 1 gets order 8001); beat 4 is from a second run on the same stack. Days, order
+ids after 8001, request ids, trace ids and times differ on every run; the rows and their `PASS` do not.
+
+<details><summary>Beat 1 · happy path</summary>
+
+```text
+== Beat 1 · happy path: one booking across every boundary   (gateway http://localhost:8080, day 2027-02-06)
+
+B1 B4  customer logs in (monolith asks Keycloak)               PASS  nong@example.com
+B1 B4  provider logs in                                        PASS  sparkle@example.com
+B4     catalog: service 2                                      PASS  Sofa Shampoo
+B5 B6  book with gateway payment: order + intent               PASS  201, order 8001, gateway_ref SIM-PI-f7f4d09a-b2…
+B8     the intent lives in pay_db, exactly once                PASS  1 row in payment_intents
+B2 B5  customer pays (Payments checks they own the intent)     PASS  payment.succeeded → outbox
+B7     payment.succeeded → monolith marks the order paid     PASS  order 8001 payment_status=paid
+B4     provider confirms, starts, completes with the OTP       PASS  confirm 200, start 200, complete 200
+B2 B7  booking.completed → RabbitMQ → wallet credited once PASS  1 payout_credit for 8001, balance 54570
+B3 B7  customer's notifications for the order                  PASS  4 message(s) about order 8001
+
+   booking trace:   http://localhost:16686/trace/8f494e8587573301080e5200f3a242f9
+   complete trace:  http://localhost:16686/trace/65751dadddc2b849c71abafff1a8e7d6
+   (or: bash scripts/beat4-find-the-trace.sh 65751dadddc2b849c71abafff1a8e7d6)
+
+PASS
+```
+</details>
+
+<details><summary>Beat 2 · failure recovery</summary>
+
+```text
+== Beat 2 · failure recovery: POST /intents survives three faults   (gateway http://localhost:8080, day 2027-01-28)
+
+the fault switch is not reachable through the gateway          PASS  404
+   fault 1: Payments will save the next intent, then cut the connection
+fault 1 drop: retried with the same key, saved once            PASS  201, order 8002, 1 intent, 1 retry
+   fault 2: Payments will save the next intent, then answer after 3 s (the timeout is 2 s)
+fault 2 delay: timed out, retried, saved once                  PASS  201, order 8003, 1 intent, 1 retry
+   fault 3: Payments will answer 503 to every POST /intents for 30 s
+fault 3 down: 503 after the retries, order compensated         PASS  503 after 1s, order 8004 cancelled, 0 intents, 3 retries
+   Payments is back
+fault 3 down: the released slot is booked again                PASS  201, order 8005, the same 13:00 slot on 2027-01-28
+
+PASS
+```
+</details>
+
+<details><summary>Beat 3 · auth rejection</summary>
+
+```text
+== Beat 3 · auth rejection: every app checks the token itself   (gateway http://localhost:8080, user sparkle@example.com)
+
+   valid token        aud=["edemand-api","payments-api","notifications-api"]
+   wrong-audience     aud=(none)
+   forged (payload)   app_id 1 → 2, original signature kept
+   forged (key)       same claims, signed by an attacker's RSA key
+
+payments      valid token (control)                            PASS  200
+notifications valid token (control)                            PASS  200
+monolith      valid token (control)                            PASS  200
+payments      no token                                         PASS  401 missing bearer token
+notifications no token                                         PASS  401 missing bearer token
+monolith      no token                                         PASS  401 missing bearer token
+payments      forged: payload edited                           PASS  401 invalid token: signature verification failed
+notifications forged: payload edited                           PASS  401 invalid token: signature verification failed
+monolith      forged: payload edited                           PASS  401 invalid token: signature verification failed
+payments      forged: attacker's key                           PASS  401 invalid token: signature verification failed
+notifications forged: attacker's key                           PASS  401 invalid token: signature verification failed
+monolith      forged: attacker's key                           PASS  401 invalid token: signature verification failed
+payments      wrong audience                                   PASS  401 invalid token: missing required "aud" claim
+notifications wrong audience                                   PASS  401 invalid token: missing required "aud" claim
+monolith      wrong audience                                   PASS  401 invalid token: missing required "aud" claim
+
+   BOLA (broken object-level authorization) on GET /api/jobs/:id, fixed in PR #5
+monolith      owner reads their own job 1                      PASS  200
+monolith      another customer reads job 1                     PASS  403 you do not own this job
+
+payments      60 s token, still valid                          PASS  200
+notifications 60 s token, still valid                          PASS  200
+monolith      60 s token, still valid                          PASS  200
+   waiting 61s for that token to expire ...
+payments      the same token, expired                          PASS  401 invalid token: "exp" claim timestamp check failed
+notifications the same token, expired                          PASS  401 invalid token: "exp" claim timestamp check failed
+monolith      the same token, expired                          PASS  401 invalid token: "exp" claim timestamp check failed
+
+PASS
+```
+</details>
+
+<details><summary>Beat 4 · find the trace</summary>
+
+```text
+== Beat 4 · find the trace   (gateway http://localhost:8080, jaeger http://localhost:16686, day 2027-03-26)
+
+   POST /api/bookings → 201, order 8008
+   X-Request-Id: 909b6ffe86242ef1fb87700a6001b007
+   X-Trace-Id:   a0e74d81dc8d3c78c989836b4d13d2b0
+
+     0 ms  edemand  POST /app/api/bookings/route  (43.6 ms)
+     6 ms    edemand  executing api route (app) /app/api/bookings/route  (36.1 ms)
+    16 ms      edemand  POST /intents  (24.6 ms)
+    16 ms        edemand  fetch POST http://payments:4002/intents  (23.7 ms)
+    25 ms        payments  POST /intents  (14.3 ms)
+    34 ms          payments  request handler - /intents  (5.9 ms)
+    35 ms            payments  pg.query:INSERT pay_db  (2.9 ms)
+   831 ms      edemand  publish booking.status_changed  (13.2 ms)
+
+seam 1 (HTTP): booking = one trace, edemand → payments       PASS  http://localhost:16686/trace/a0e74d81dc8d3c78c989836b4d13d2b0
+
+   POST /api/bookings/8009/complete → 200
+   X-Trace-Id:   2524f5ed5e470ceb12de74d3dedc8724
+
+     0 ms  edemand  POST /app/api/bookings/[id]/complete/route  (3.9 ms)
+     2 ms    edemand  executing api route (app) /app/api/bookings/[id]/complete/route  (2.0 ms)
+   366 ms      edemand  publish booking.completed  (4.7 ms)
+   369 ms        notifications  process booking.completed  (7.6 ms)
+   369 ms          notifications  pg.query:BEGIN notif_db  (0.5 ms)
+   370 ms          notifications  pg.query:INSERT notif_db  (2.6 ms)
+   371 ms      edemand  publish booking.status_changed  (2.9 ms)
+   373 ms          notifications  pg.query:INSERT notif_db  (1.1 ms)
+   374 ms          notifications  pg.query:COMMIT notif_db  (2.8 ms)
+   375 ms        notifications  process booking.status_changed  (13.6 ms)
+   376 ms        payments  process booking.completed  (9.0 ms)
+   378 ms          payments  pg.query:BEGIN pay_db  (0.4 ms)
+   379 ms          payments  pg.query:INSERT pay_db  (1.1 ms)
+   380 ms          payments  pg.query:INSERT pay_db  (1.0 ms)
+   382 ms          payments  pg.query:INSERT pay_db  (2.1 ms)
+   384 ms          payments  pg.query:COMMIT pay_db  (0.7 ms)
+   388 ms          notifications  pg.query:INSERT notif_db  (0.5 ms)
+   388 ms          notifications  pg.query:INSERT notif_db  (0.4 ms)
+   388 ms          notifications  pg.query:BEGIN notif_db  (0.1 ms)
+   389 ms          notifications  pg.query:COMMIT notif_db  (0.2 ms)
+
+seam 2 (RabbitMQ): complete = one trace into both consumers    PASS  http://localhost:16686/trace/2524f5ed5e470ceb12de74d3dedc8724
+
+   docker compose logs edemand payments notifications | grep '"trace_id":"2524f5ed5e470ceb12de74d3dedc8724"'
+   edemand       request_id=64221cdcf1fcc9f73bce9e8a1e2f603e msg="request" POST /api/bookings/8009/complete
+   payments      request_id=64221cdcf1fcc9f73bce9e8a1e2f603e msg="consumer: processed" type=booking.completed
+   notifications request_id=64221cdcf1fcc9f73bce9e8a1e2f603e msg="consumer: processed" type=booking.status_changed
+the trace id is in the logs of all three apps                  PASS
+Prometheus counts the route as a pattern                       PASS  /api/bookings/[id]/complete: 3 request(s)
+   RED dashboard: http://localhost:3001/d/edemand-red
+
+PASS
+```
+</details>
+
+The longer evidence scripts behind each step (`deploy/step2-evidence.sh`, `deploy/keycloak/step3-evidence.sh`,
+`deploy/rabbitmq/step4-evidence.sh`, `deploy/step5-evidence.sh`, `deploy/step6-evidence.sh`) are described in
+the Step sections below.
 
 ---
 
