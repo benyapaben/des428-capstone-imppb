@@ -24,8 +24,10 @@ has a per-attempt timeout and retries with jittered backoff, and Payments has th
 (`/internal/faults`). The race demo (STEPS.md 5.3, wallet credited twice when `booking.completed` is
 delivered concurrently) is a broken-then-fixed commit pair in the Step 5 PR, guarded by
 `services/payments/test/race.test.js`. The PR is squash-merged, so the broken commit is not on `main`:
-see it in the PR's commit list, or `git fetch origin pull/<PR number>/head`. Step 6 (Area E) belongs to
-another owner — check open PRs before assuming its status.
+see it in the PR's commit list, or `git fetch origin pull/<PR number>/head`. Step 6 (Area E, observability and contract tests) is
+**done** (README "Step 6" section, `docs/step6-observability-evidence.md`): OpenTelemetry traces in all
+three processes and across RabbitMQ, correlated logs, Prometheus RED metrics with a Grafana dashboard,
+and Pact contracts edemand → payments / notifications in `.github/workflows/contracts.yml` (run with `act`).
 
 ```
 Browser ──▶ nginx gateway :8080  (gateway/nginx.conf)
@@ -698,7 +700,8 @@ mounting the Express app from `createApp()` (`src/app.js`, no `listen`) on an ep
   listener (`src/db.js`): without it a Postgres restart kills the process.
 - **Migration work in scope** (per `docs/STEPS.md`): Step 2 extraction + nginx gateway, Step 3
   (Keycloak, per-service JWT verification, ownership, BOLA), Step 4 (outbox, RabbitMQ, idempotent
-  consumers, DLQ, saga) and Step 5 (timeouts, retries, fault switches, the race demo) are done; the
-  team adds observability and contract tests — OpenTelemetry, Prometheus/Grafana, Pact (Step 6). These are **in scope** — don't refuse or
-  second-guess them; follow `docs/STEPS.md` for each step's requirements and "done when" criteria.
+  consumers, DLQ, saga), Step 5 (timeouts, retries, fault switches, the race demo) and Step 6
+  (OpenTelemetry, Prometheus/Grafana, Pact) are done. What is left is assembly (STEPS 7–11): the
+  combined clean-clone boot, the four demo scripts, the dossier, OWNERS.md. All of this is **in scope**
+  — don't refuse or second-guess it; follow `docs/STEPS.md` for each step's "done when" criteria.
 - Still out of scope: real payment gateways, chat, cart, subscriptions, SOAP/WSDL.
