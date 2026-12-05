@@ -18,7 +18,7 @@
 | B. Secure | Phattharathida Yimphoung (6622772356) | the Keycloak realm, the token check in all three processes, ownership checks, the BOLA fix | `deploy/keycloak/edemand-realm.json`, `lib/http/auth.js`, `lib/http/jwks.js`, `services/*/src/http.js`, `deploy/keycloak/step3-evidence.sh` |
 | C. Keep data correct | Proud Pitugkittikul (6622770665) | the outboxes, the relays, RabbitMQ topology, idempotent consumers, the DLQs, the saga | `lib/outbox/`, `lib/amqp/connection.js`, `services/*/src/amqp.js`, `deploy/rabbitmq/step4-evidence.sh` |
 | D. Survive failure | Pornphawit Sakunasing (6622770590) | the timeout and retries on `POST /intents`, the fault switches, the wallet race | `lib/clients/payments.js`, `services/payments/src/faults.js`, `services/payments/test/race.test.js`, `deploy/step5-evidence.sh` |
-| E. Observe and ship | Benyapa Tawunwoot (6622770509) | traces, correlated logs, metrics, the RED dashboard, the Pact contracts | `lib/otel.js`, `lib/logger.js`, `lib/metrics.js`, `services/*/src/otel.js`, `deploy/observability/` |
+| E. Observe and ship | Benyapa Tawunwoot (6622770509) | traces, correlated logs, metrics, the RED dashboard, the Pact contracts | `lib/otel.js`, `lib/http/trace.js`, `lib/logger.js`, `lib/metrics.js`, `services/*/src/otel.js`, `deploy/observability/`, `test/contracts/`, `services/*/test/contracts/`, `.github/workflows/contracts.yml`, `deploy/step6-evidence.sh` |
 
 ## About this report
 
@@ -468,7 +468,7 @@ the code and tests only.
 | a poison message | nothing | retried, redelivered, then moved to `<queue>.dlq`; the queue keeps draining | someone reads the DLQ | recorded, E2 |
 | the customer never pays | the slot is held | the saga cancels after the timeout | slot released, intent voided | recorded, E2 |
 | Keycloak | new logins and registrations 503; requests 503 once the cached keys are needed again | the monolith keeps its cached keys until an unknown key id; the services follow `jose`'s cache | start Keycloak | read, `lib/http/jwks.js`, tests |
-| Jaeger or Prometheus | nothing | spans are dropped quietly; nothing in the apps depends on them | start it; earlier traces are gone | read, `docker-compose.yml` |
+| Jaeger or Prometheus | nothing: bookings, payments and notifications all work | no app depends on them; the apps hold finished spans and, after a ~40 s outage, delivered them once Jaeger was back; metrics are simply not scraped meanwhile | start them; traces stored before the stop are gone (memory storage), how long the apps can hold spans we did not measure | recorded, E24 |
 
 **6.2 Every retry, wait and limit in the system.**
 
@@ -517,7 +517,9 @@ This is the section to open when something is broken and we are not there.
 **7.1 Before you start.** You need Docker with Compose v2 (Docker Desktop running, on Windows or macOS), and
 bash, curl and node for the evidence scripts (Git Bash on Windows). Ports 8080, 8081, 3000, 3001, 5672, 15672,
 9090 and 16686 must be free. Outside Docker the monolith needs **Node 20** (`.nvmrc`): the pinned
-`better-sqlite3` does not install on Node 24.
+`better-sqlite3` does not install on Node 24. Memory is not the constraint: with Docker given 3.8 GiB, the
+eleven containers peaked at 1,215 MiB through a fresh boot and all four demo scripts, and at 1,463 MiB after
+three hours up, well inside the brief's 8 GB (E23). Keycloak alone is about half of it.
 
 **7.2 Start it.**
 
@@ -549,19 +551,23 @@ booking is 8001 again.
 | `http://localhost:9090/targets` | Prometheus targets | none |
 | `http://localhost:3001` | Grafana, "eDemand RED: rate, errors, duration" | anonymous viewer, or `admin` / `admin` |
 
-**7.6 The four demo scripts.** Each runs against the live stack through the gateway, prints one row per check,
-and exits 0 only when every row passes.
+**7.6 The four demo scripts.** These are the four beats the brief asks for, in `scripts/`. Each talks to the
+running stack only through the gateway, prints one row per check, and ends with `PASS` (exit 0) or `FAIL`
+(exit 1). Each books its own slots on a random future day, so they can be run again and in any order. Their
+expected output is in the README ("The four demo scripts").
 
-| # | Script | What it proves | Our run |
+| Beat | Command | What it proves | Our run (E25) |
 |---|---|---|---|
-| 1 | `bash deploy/keycloak/step3-evidence.sh` | the locked door: valid → 200; no, forged, wrong-audience and expired tokens → 401, on all three apps | ALL PASS, 21 rows; about 70 s, 52 s of it waiting for a token to expire (E1) |
-| 2 | `PAYMENT_TIMEOUT_SECONDS=30 bash deploy/rabbitmq/step4-evidence.sh` | events and recovery: topology, flow, a booking while RabbitMQ is stopped, poison → DLQ, the saga timeout, the slot released | ALL PASS, 6 rows (E2) |
-| 3 | `bash deploy/rabbitmq/amqp-robustness-evidence.sh` | consumers survive a broker restart mid-delivery and a database outage; nothing dead-lettered | PASS on the Step 5 branch (E12) |
-| 4 | `bash deploy/step5-evidence.sh` | the fault switches: faults 1 to 3 survived with exactly one intent, and the wallet race credits once | ALL PASS, 7 rows, about 30 s, on the Step 5 branch and again on `main` (E4) |
+| 1 happy path | `bash scripts/beat1-happy-path.sh` | one gateway booking paid and completed, each row naming the boundary it crosses (B1 to B8): login, catalog, booking with its intent in `pay_db`, payment, `payment.succeeded` marking the order paid, completion with the OTP, the wallet credited once, the customer's notifications | PASS, 10 rows; order 8001 on a fresh boot |
+| 2 failure recovery | `bash scripts/beat2-failure-recovery.sh` | `POST /intents` survives the three fault switches: drop and delay give 201 with exactly one intent after a retry; down gives 503 after the retries, the order cancelled with 0 intents, and the same slot booked again once Payments is back | PASS, 5 rows, about 30 s |
+| 3 auth rejection | `bash scripts/beat3-auth-rejection.sh` | no token, two forged tokens, a wrong-audience token and an expired token each get 401 from payments, notifications and the monolith; the BOLA attack on `GET /api/jobs/:id` gets 403 | PASS, 23 rows, about 65 s (`SKIP_EXPIRY=1`: about 5 s) |
+| 4 find the trace | `bash scripts/beat4-find-the-trace.sh [trace id]` | a booking is one trace from edemand through `POST /intents` to payments; completing a job is one trace through `publish booking.completed` to both consumers; the same `trace_id` is in all three apps' logs; Prometheus counts the route as a pattern | PASS, 4 checks, with both span trees printed |
 
-Script 2 needs the stack started with the short saga timeout:
-`PAYMENT_TIMEOUT_SECONDS=30 docker compose up -d --build --wait`. Without it, the timeout row is skipped.
-`SKIP_OUTAGE=1` skips the RabbitMQ stop and start.
+Beat 4 also takes a trace id, for example the one beat 1 prints, and shows that trace. The longer evidence
+scripts behind each step stay as they were: `deploy/step2-evidence.sh` (E8–E10),
+`deploy/keycloak/step3-evidence.sh` (E1), `deploy/rabbitmq/step4-evidence.sh` (E2; start the stack with
+`PAYMENT_TIMEOUT_SECONDS=30` or its saga-timeout row is skipped), `deploy/rabbitmq/amqp-robustness-evidence.sh`
+(E12), `deploy/step5-evidence.sh` (E4) and `deploy/step6-evidence.sh` (E21).
 
 **7.7 When it will not start, and the tests.** Read the logs, last lines first: `docker compose logs <service>`.
 
@@ -578,6 +584,22 @@ docker compose --profile test run --rm --build notifications-test   # real Postg
 docker compose --profile test rm -sf test-db
 ```
 
+Observability and contracts (Area E). The evidence script needs the stack up; the Pact consumer runs without
+it; the providers need Postgres (the `test-db` above); `act` needs the memory, so stop the stack first:
+
+```bash
+bash deploy/step6-evidence.sh                                       # one trace per seam, logs, RED metrics (E21)
+node --test test/tracing.test.js test/metrics.test.js               # trace across the outbox, log fields, metrics
+npm run test:pact                                                   # consumer: writes pacts/edemand-*.json
+(cd services/payments && DATABASE_URL=postgres://postgres:postgres@localhost:<test-db port>/pay_test npm run test:pact)
+(cd services/notifications && DATABASE_URL=postgres://postgres:postgres@localhost:<test-db port>/notif_test npm run test:pact)
+docker compose down
+act pull_request -W .github/workflows/contracts.yml \
+  -P ubuntu-latest=node:20-bookworm --artifact-server-path /tmp/act-artifacts   # the CI pipeline (E22)
+```
+
+On an Apple Silicon Mac add `--container-architecture linux/arm64` to `act`.
+
 The monolith suite (real route handlers, Payments, Keycloak and RabbitMQ faked) passes 119 of 119 on `main`
 (E11); the service suites, against real Postgres, passed 36/36 and 14/14 on the Step 5 branch (E17) and
 44/44 and 19/19 with the statement timeout (E20).
@@ -585,11 +607,16 @@ The monolith suite (real route handlers, Payments, Keycloak and RabbitMQ faked) 
 **7.8 Finding one booking.** A **trace** is the record of one request's whole journey; each timed step in it is
 a **span**. To follow one booking:
 
-1. **The request id.** The gateway mints an `X-Request-Id` (or keeps the caller's) and forwards it with
-   `traceparent`. Every response carries it back.
+1. **The ids.** The gateway mints an `X-Request-Id` (or keeps the caller's) and forwards it with
+   `traceparent`. Every response carries both ids back: `X-Request-Id` and `X-Trace-Id`, so
+   `http://localhost:16686/trace/<X-Trace-Id>` opens the request's trace directly.
 2. **The logs.** Every log line inside a request or message handler carries `request_id`, `trace_id` and
-   `span_id`. `docker compose logs edemand payments notifications | grep <request_id>` finds the booking in all
-   three apps.
+   `span_id`, added by one `mixin` in each app's pino logger (`lib/logger.js`, `services/*/src/logger.js`).
+   The `request_id` travels as W3C baggage next to `traceparent`: in the HTTP headers of calls between the
+   apps, in the outbox row's `trace_context` column (`events.trace_context`, `outbox.trace_context`), and in
+   the AMQP message headers. So a consumer's log line shows the id of the request that caused the event, and
+   `docker compose logs edemand payments notifications | grep <request_id>` finds the booking in all three
+   apps (E21).
 3. **The trace.** In Jaeger, open the `trace_id`. Under the booking's server span in `edemand` there is one
    `POST /intents` client span **per attempt** (attribute `edemand.attempt`), each with Payments' server span
    and its SQL. Completing the job gives one trace across the broker (`publish booking.completed`, then the
@@ -646,6 +673,9 @@ running stack; full output is in the named file or, for screenshots, our defence
 | E20 | service suites on `fix/db-statement-timeout` (PR #20, merged as `c9bf24b`), 2026-12-04 | payments 44/44, notifications 19/19; new `db-timeout.test.js`: `SHOW statement_timeout` = `300ms`, `pg_sleep(2)` cancelled with 57014, pool usable afterwards | `services/*/test/db-timeout.test.js` |
 | E21 | `deploy/step6-evidence.sh` on `main` with the Area E code, 2026-12-05, two runs ALL PASS | 3 scrape targets up; `/api/metrics` 404 at the gateway; one booking = one trace edemand → `POST /intents` → payments (23 spans); one completed job = one trace through `publish booking.completed` to `process booking.completed` in payments and notifications; that `trace_id` in all three apps' logs; RED series for all three; routes as patterns; Grafana `edemand-red` provisioned | `docs/step6-observability-evidence.md` §1–3 |
 | E22 | Pact in `.github/workflows/contracts.yml` with `act` 0.2.99, 2026-12-05 | consumer 5/5, provider payments and provider notifications pass, exit 0; with `gateway_ref` renamed in Payments: payments provider job fails on the two `POST /intents` interactions (`missing the following keys: gateway_ref`), exit 1 | `docs/step6-observability-evidence.md` §4–5 |
+| E23 | memory, `docker stats` every ~2 s, summed over the eleven containers, Docker Desktop VM with 3.8 GiB (4,106,604,544 bytes), 2026-12-05 | fresh boot (`down -v`, `up --build --wait`, 184 s): peak 1,134 MiB; all four demo scripts right after: peak 1,215 MiB, of which keycloak 679, rabbitmq 177, payments 101, grafana 89, notifications 73, edemand 71, prometheus 56, notif-db 40, pay-db 30, jaeger 25, gateway 12; stack up 3 h, beats 1, 2, 4: peak 1,463 MiB (keycloak 773). The image build itself is not in these numbers | our run; README "The four demo scripts" |
+| E24 | Jaeger and Prometheus stopped, 2026-12-05 21:23 | `scripts/beat1-happy-path.sh` PASS in 5 s (order 8008 booked, paid, completed, wallet credited once, 4 notifications); catalog 200; 0 exporter error lines in the three apps' logs; both healthy again 11 s after `start`; the trace made during the outage was in Jaeger afterwards with 27 spans from edemand, payments and notifications; a trace from before the stop was not (in-memory storage); a new request's trace arrived within ~4 s; Prometheus targets all `up` again | our run |
+| E25 | `scripts/beat1-happy-path.sh` to `beat4-find-the-trace.sh`, 2026-12-05, after `docker compose down -v` and a fresh boot | beats 1 to 3 in order, all PASS (beat 1: order 8001; beat 2: drop and delay 1 intent each, down 503 after 1 s with order 8004 cancelled and 0 intents, slot rebooked; beat 3: 23 rows); beat 4 PASS on a second run; all four PASS again in the memory run (E23) | README "The four demo scripts" (recorded output) |
 
 ## Appendix B. What we have not built
 
