@@ -6,16 +6,14 @@ GitHub where the work was done.
 
 Repository: https://github.com/benyapaben/des428-capstone-imppb
 
-| Area | Owner | GitHub | Main work |
+| Area | Owner (student ID) | GitHub | Main work |
 |---|---|---|---|
-| A. Extract and route | ไหม (Chatyapa M.) | `6622781399` | Notifications + Payments & Wallet services, nginx gateway, Booking → Payments call with compensation |
-| B. Secure | Impact (Phattharathida Y.) | `ptrtdimpxct` | Keycloak realm, per-service token checks, ownership checks, BOLA fix |
-| C. Keep data correct | Proud (Proud P.) | `ProudP` | Outbox relays to RabbitMQ, idempotent consumers, DLQ, payment saga |
-| D. Survive failure | Cooper (Pornphawit S.) | `6622770590-bot` | Fault switches, retries with backoff + jitter, idempotency key, race test |
-| E. Observe and ship | Ben (Benyapa T.) | `benyapaben` | OpenTelemetry traces, log correlation, Prometheus + Grafana, Pact contracts in CI |
+| A. Extract and route | Chatyapa Maneesuwan (ไหม), 6622781399 | `6622781399` | Notifications + Payments & Wallet services, nginx gateway, Booking → Payments call with compensation |
+| B. Secure | Phattharathida Yimphoung (Impact), 6622772356 | `ptrtdimpxct` | Keycloak realm, per-service token checks, ownership checks, BOLA fix |
+| C. Keep data correct | Proud Pitugkittikul (Proud), 6622770665 | `ProudP` | Outbox relays to RabbitMQ, idempotent consumers, DLQ, payment saga |
+| D. Survive failure | Pornphawit Sakunasing (Cooper), 6622770590 | `6622770590-bot` | Fault switches, retries with backoff + jitter, idempotency key, race test |
+| E. Observe and ship | Benyapa Tawunwoot (Ben), 6622770509 | `benyapaben` | OpenTelemetry traces, log correlation, Prometheus + Grafana, Pact contracts in CI |
 
-<!-- TODO before submitting: confirm the name ↔ GitHub login pairs above (taken from slide 13 and commit
-authors) and fix any that are wrong. -->
 
 ## A. Extract and route — ไหม
 
