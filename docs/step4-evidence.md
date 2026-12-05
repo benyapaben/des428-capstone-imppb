@@ -4,7 +4,7 @@ This report covers Step 4 of [`docs/STEPS.md`](STEPS.md): 4.1 outbox and relay, 
 4.3 events between services, 4.4 the orchestrated saga, and 4.5 the dead-letter queue. For each part it
 gives what was done, where it lives in the code, and the evidence. That evidence is the automated tests,
 a run of [`deploy/rabbitmq/step4-evidence.sh`](../deploy/rabbitmq/step4-evidence.sh) against the real
-stack, and a manual outage run.
+stack, a manual outage run, the robustness script and a timed poison message (section 5).
 
 | Part | Status | Commit / PR |
 |---|---|---|
@@ -162,19 +162,19 @@ All three queues are quorum queues with `x-delivery-limit: 3` and `x-dead-letter
 each has a `<queue>.dlq`. Since #13 a failing handler is first **retried in-process** with exponential
 backoff (`CONSUMER_RETRIES` = 5, `CONSUMER_RETRY_BASE_MS` = 500, about 15.5 s per delivery) before the
 message is nacked back to the broker, so a database blip of a few seconds no longer dead-letters real
-events. A message that keeps failing reaches the DLQ after the broker's delivery limit, about a minute with
-the defaults. A message whose body is not valid JSON is dead-lettered at once.
+events. A message that keeps failing reaches the DLQ after the broker's delivery limit: 62 s in our run
+(section 5.2). A message whose body is not valid JSON is dead-lettered at once.
 
 The number of in-process attempts is read from the code and from `test/amqp.test.js`; the script checks
-that the poison message ends in the DLQ and that the queue is not blocked, but it does not count attempts.
+that the poison message ends in the DLQ and that the queue is not blocked, but it does not count attempts. The time to the DLQ is measured in section 5.2.
 
 ---
 
 ## 4. Automated tests
 
 Run with `node --test` on `main` at `3de725e` (2026-11-14): **30 tests, 30 pass** in the four Area C
-files below. The monolith suite as a whole is 104 tests with 103 passing; the one failure is
-`test/resilience.test.js`, which belongs to Step 5 (Area D) and is waiting for its retry client.
+files below. The results of the whole monolith suite and of the service suites on the latest `main` are in
+the architecture report (`docs/technical-report.md`, rows E11 and E20).
 
 | File | What it covers |
 |---|---|
@@ -190,4 +190,49 @@ docker compose --profile test run --rm --build payments-test
 docker compose --profile test run --rm --build notifications-test
 ```
 
-They were not re-run for this report.
+Their latest results are row E20 of the architecture report.
+
+
+---
+
+## 5. The robustness script and the poison-message timing, on `main`
+
+Both runs were recorded on 2026-12-05 from a fresh clone of `main` at `9993886`, on macOS, after
+`docker compose down -v` and `docker compose up -d --build --wait`.
+
+### 5.1 `amqp-robustness-evidence.sh`
+
+The `day` in the first line is the future day the script books
+its slots on, not the date of the run.
+
+```bash
+bash deploy/rabbitmq/amqp-robustness-evidence.sh
+```
+
+```text
+gateway http://localhost:8080   rabbitmq http://localhost:15672   day 2026-12-23
+
+CASE                                                       RESULT DETAIL
+----                                                       ------ ------
+broker restart: payments process still running             PASS
+broker restart: notifications process still running        PASS
+broker restart: both events processed, queues drained      PASS  consumers reconnected by themselves
+DB outage: payments process still running                  PASS
+DB outage: booking.cancelled processed after pay-db returned PASS  retried in-process
+DB outage: nothing dead-lettered                           PASS  payments.events.dlq stays 0
+
+ALL PASS
+```
+
+### 5.2 A poison message, timed
+
+A `booking.completed` with no payload is published straight to `edemand.events`. The Payments handler
+throws on it every time, so it must end in `payments.events.dlq`. The queue is polled every 2 s, so the time is accurate to about 3 s.
+
+```text
+{"routed":true}
+payments.events.dlq=1 after 62 s
+```
+
+This agrees with the retry settings: each of the 4 deliveries (`x-delivery-limit: 3`) retries the handler
+in-process for about 15.5 s (5 retries, 500 ms doubling) before it is nacked, and 4 × 15.5 s = 62 s.

@@ -8,7 +8,7 @@
 | Repository | `benyapaben/des428-capstone-imppb`, submitted commit tagged `capstone-final` |
 | System | Bangkok Homeservice (code name `edemand`), two parts moved out (Payments & Wallet, Notifications), eleven containers |
 | One command | `docker compose up -d --build --wait` |
-| Length | about 8,300 words in the whole file, tables included, and about 6,650 in sections 1 to 8 (by `wc -w`, which also counts table pipes and symbols: about 9,450 and 7,550) |
+| Length | about 8,400 words in the whole file, tables included, and about 6,700 in sections 1 to 8 (by `wc -w`, which also counts table pipes and symbols: about 9,600 and 7,550) |
 
 **Who owns what.** Each owner built the area, can explain every line of it, and answers for it in the defence.
 
@@ -16,7 +16,7 @@
 |---|---|---|---|
 | A. Extract and route | Chatyapa Maneesuwan (6622781399) | both extracted services and their databases, the gateway's routes, Booking's call to Payments and its compensation | `services/payments/`, `services/notifications/`, `gateway/nginx.conf`, `lib/http/upstream.js` |
 | B. Secure | Phattharathida Yimphoung (6622772356) | the Keycloak realm, the token check in all three processes, ownership checks, the BOLA fix | `deploy/keycloak/edemand-realm.json`, `lib/http/auth.js`, `lib/http/jwks.js`, `services/*/src/http.js`, `deploy/keycloak/step3-evidence.sh` |
-| C. Keep data correct | Proud Pitugkittikul (6622770665) | the outboxes, the relays, RabbitMQ topology, idempotent consumers, the DLQs, the saga | `lib/outbox/`, `lib/amqp/connection.js`, `services/*/src/amqp.js`, `deploy/rabbitmq/step4-evidence.sh` |
+| C. Keep data correct | Proud Pitugkittikul (6622770665) | the outboxes, the relays, RabbitMQ topology, idempotent consumers, the DLQs, the saga | `lib/outbox/`, `lib/amqp/connection.js`, `services/*/src/amqp.js`, `services/payments/src/relay.js`, `test/saga.test.js`, `deploy/rabbitmq/step4-evidence.sh`, `deploy/rabbitmq/amqp-robustness-evidence.sh` |
 | D. Survive failure | Pornphawit Sakunasing (6622770590) | the timeout and retries on `POST /intents`, the fault switches, the wallet race | `lib/clients/payments.js`, `services/payments/src/faults.js`, `services/payments/test/race.test.js`, `deploy/step5-evidence.sh` |
 | E. Observe and ship | Benyapa Tawunwoot (6622770509) | traces, correlated logs, metrics, the RED dashboard, the Pact contracts | `lib/otel.js`, `lib/http/trace.js`, `lib/logger.js`, `lib/metrics.js`, `services/*/src/otel.js`, `deploy/observability/`, `test/contracts/`, `services/*/test/contracts/`, `.github/workflows/contracts.yml`, `deploy/step6-evidence.sh` |
 
@@ -437,7 +437,7 @@ With a cold connection pool the test passed against the broken code (E18); it no
 | timeout | unpaid after `PAYMENT_TIMEOUT_SECONDS` (900 by default): the sweeper `lib/outbox/saga.js` cancels (`payment_timeout`) | slots released, intent voided |
 | late payment | `payment.succeeded` after the cancel: recorded as paid, then a second `booking.cancelled` (`late_payment`) | Payments refunds; the order ends `refunded` |
 
-With a 30 s timeout, unpaid order 8003 was cancelled after 30 s and its slot freed (E2). The timeout re-reads
+With a 30 s timeout, the sweeper cancelled the unpaid order 8003 and its slot was booked again (E2). The timeout re-reads
 the order inside the write lock (`onlyIfUnpaid`), so a payment that lands first wins; Payments' refund and void
 are conditional, so a repeated `booking.cancelled` is harmless.
 
@@ -468,6 +468,7 @@ the code and tests only.
 | a service database, a few seconds | nothing | the handler is retried in-process for about 15.5 s | processed when the DB is back; nothing dead-lettered | recorded by `amqp-robustness-evidence.sh` (E12) |
 | a poison message | nothing | retried, redelivered, then moved to `<queue>.dlq`; the queue keeps draining | someone reads the DLQ | recorded, E2 |
 | the customer never pays | the slot is held | the saga cancels after the timeout | slot released, intent voided | recorded, E2 |
+| a payment arrives after the order was cancelled | nothing | Booking records it as paid and emits a second `booking.cancelled` (`late_payment`) | Payments refunds; the order ends `refunded` | read, `test/saga.test.js` |
 | Keycloak | new logins and registrations 503; requests 503 once the cached keys are needed again | the monolith keeps its cached keys until an unknown key id; the services follow `jose`'s cache | start Keycloak | read, `lib/http/jwks.js`, tests |
 | Jaeger or Prometheus | nothing: bookings, payments and notifications all work | no app depends on them; the apps hold finished spans and, after a ~40 s outage, delivered them once Jaeger was back; metrics are simply not scraped meanwhile | start them; traces stored before the stop are gone (memory storage), how long the apps can hold spans we did not measure | recorded, E24 |
 
@@ -479,7 +480,7 @@ the code and tests only.
 | relays | pass interval | 1 s | `RELAY_INTERVAL_MS` |
 | publish | wait for a broker confirm | 5 s | `PUBLISH_TIMEOUT_MS` |
 | consumers | prefetch; in-process retries; first backoff, doubling | 10; 5; 500 ms (~15.5 s per delivery) | each `amqp.js` |
-| queues | delivery limit before the DLQ | 3 (so 4 deliveries, about a minute for a poison message) | topology |
+| queues | delivery limit before the DLQ | 3 (so 4 deliveries; a poison message reached the DLQ after 62 s in our run, E26) | topology |
 | consumers | reconnect after losing connection or channel | 2 s | each `amqp.js` |
 | saga | payment timeout; sweep interval | 900 s; 5 s | `PAYMENT_TIMEOUT_SECONDS`, `SWEEP_INTERVAL_MS` |
 | gateway to upstreams | connect; send and read time limits | 2 s; 15 s each (above the slowest booking, ~9.4 s) | `gateway/nginx.conf`, PR #18 (E19) |
@@ -653,8 +654,8 @@ running stack; full output is in the named file or, for screenshots, our defence
 | ID | What | Value | Source |
 |---|---|---|---|
 | E1 | `step3-evidence.sh`, real Keycloak, fresh clone | 21 rows ALL PASS: valid → 200; no token, forged, wrong audience, expired → 401 on all three apps | `docs/step3-security-evidence.md`; slide "Area B · evidence" |
-| E2 | `step4-evidence.sh`, `PAYMENT_TIMEOUT_SECONDS=30`, fresh clone of `main` at `3de725e`, 2026-11-14 | ALL PASS: topology; flow; outage (published after restart); DLQ = 1; saga cancels order 8003 at 30 s; slot released | `docs/step4-evidence.md` (merged in PR #14) |
-| E3 | Payments stopped as a consumer, 2026-11-12 | stopped ~160 s; `payments.events` = 2, others 0; after restart orders 8001, 8002 one `payout_credit` each | `docs/step4-evidence.md` §2 |
+| E2 | `step4-evidence.sh`, `PAYMENT_TIMEOUT_SECONDS=30`, fresh clone of `main` at `3de725e`, 2026-11-14 | ALL PASS: topology; flow; outage (published after restart); DLQ = 1; saga cancels the unpaid order 8003 after the 30 s timeout; slot booked again | `docs/step4-evidence.md` (merged in PR #14) |
+| E3 | Payments stopped as a consumer, by hand, 2026-11-12 (before PR #13) | stopped ~160 s; `payments.events` = 2, others 0; after restart orders 8001, 8002 one `payout_credit` each | `docs/step4-evidence.md` §2 |
 | E4 | `step5-evidence.sh` on the Step 5 branch, 2026-11-14, five runs all PASS; rerun on `main` at `19baf6b`, 2026-12-04, ALL PASS | switch 404 at gateway; baseline, drop, delay: 201, 1 intent; down: 503 after 1 s, order cancelled, 0 intents, slot rebooked; race: 1 `payout_credit` (main run: wallet +54570) | `docs/step5-resilience-evidence.md` §1 (both runs) |
 | E5 | the same script against code without the fixes | old client: faults 1–3 FAIL; broken dedupe: race FAIL 3 of 3 (2 `payout_credit`) | `docs/step5-resilience-evidence.md` §1 |
 | E6 | `race.test.js`, 10 concurrent deliveries, 3 runs each | broken: credited 5×, 6×, 6× (suite 33/36); fixed: 1×, 1×, 1× (36/36) | `docs/step5-resilience-evidence.md` §3 |
@@ -663,7 +664,7 @@ running stack; full output is in the named file or, for screenshots, our defence
 | E9 | gateway routing, same run | 11 public routes each answered by the expected upstream (nginx `upstream=`); `/api/internal/events` and `/api/metrics` 404 from nginx; 6 old UI URLs 200 with service data | `docs/step2-extraction-evidence.md` |
 | E10 | moved tables, same run | `git grep` of `lib/modules` for the five table names: 0; no `CREATE TABLE` for them in the SQLite file; first booking 8001 with 1 intent in `pay_db` | `docs/step2-extraction-evidence.md`; `test/schema-split.test.js` |
 | E11 | monolith suite on `main` at `cf8d23f` | 119 tests, 119 pass, 0 fail (rerun 2026-12-02) | `node --test test/*.test.js` |
-| E12 | `amqp-robustness-evidence.sh` | passes on the Step 5 branch | `docs/step5-resilience-evidence.md` §4 |
+| E12 | `amqp-robustness-evidence.sh`, fresh clone of `main` at `9993886`, 2026-12-05 | ALL PASS, 6 rows: after a RabbitMQ restart payments and notifications keep running, reconnect by themselves, process both events and drain their queues; after a `pay-db` outage payments keeps running, `booking.cancelled` is processed once the database is back (retried in-process), and `payments.events.dlq` stays 0 | `docs/step4-evidence.md` §5.1 |
 | E13 | a database blip dead-lettered real events before PR #13 | found in Step 4 runs; fixed by in-process retries | PR #13; `docs/step4-evidence.md` §3 (4.5) |
 | E14 | first Step 3 run failed | `invalid algorithm` from stale images; fresh clone passed 21/21 | team run log; slide "Our judgement" |
 | E15 | token and ownership tests | wrong issuer, other audience, HS256, no `app_id`, unknown role → 401; role check removed → `expected 403, got 200` | `docs/step3-security-evidence.md` §1–2 |
@@ -677,6 +678,7 @@ running stack; full output is in the named file or, for screenshots, our defence
 | E23 | memory, `docker stats` every ~2 s, summed over the eleven containers, Docker Desktop VM with 3.8 GiB (4,106,604,544 bytes), 2026-12-05 | fresh boot (`down -v`, `up --build --wait`, 184 s): peak 1,134 MiB; all four demo scripts right after: peak 1,215 MiB, of which keycloak 679, rabbitmq 177, payments 101, grafana 89, notifications 73, edemand 71, prometheus 56, notif-db 40, pay-db 30, jaeger 25, gateway 12; stack up 3 h, beats 1, 2, 4: peak 1,463 MiB (keycloak 773). The image build itself is not in these numbers | our run; README "The four demo scripts" |
 | E24 | Jaeger and Prometheus stopped, 2026-12-05 21:23 | `scripts/beat1-happy-path.sh` PASS in 5 s (order 8008 booked, paid, completed, wallet credited once, 4 notifications); catalog 200; 0 exporter error lines in the three apps' logs; both healthy again 11 s after `start`; the trace made during the outage was in Jaeger afterwards with 27 spans from edemand, payments and notifications; a trace from before the stop was not (in-memory storage); a new request's trace arrived within ~4 s; Prometheus targets all `up` again | our run |
 | E25 | `scripts/beat1-happy-path.sh` to `beat4-find-the-trace.sh`, 2026-12-05, after `docker compose down -v` and a fresh boot | beats 1 to 3 in order, all PASS (beat 1: order 8001; beat 2: drop and delay 1 intent each, down 503 after 1 s with order 8004 cancelled and 0 intents, slot rebooked; beat 3: 23 rows); beat 4 PASS as the fourth run of that sequence; the README shows a later beat 4 run, made after the script was changed to retry printing the span trees (Jaeger once answered empty for a moment right after the check had found the trace); all four PASS again in the memory run (E23) | README "The four demo scripts" (recorded output) |
+| E26 | a poison `booking.completed` (no payload) published to `edemand.events` on a fresh stack, `main` at `9993886`, 2026-12-05 | `payments.events.dlq` = 1 after 62 s, polled every 2 s; this matches 4 deliveries × about 15.5 s of in-process retries | `docs/step4-evidence.md` §5.2 |
 
 ## Appendix B. What we have not built
 
