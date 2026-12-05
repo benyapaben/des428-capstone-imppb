@@ -8,7 +8,7 @@
 | Repository | `benyapaben/des428-capstone-imppb`, submitted commit tagged `capstone-final` |
 | System | Bangkok Homeservice (code name `edemand`), two parts moved out (Payments & Wallet, Notifications), eleven containers |
 | One command | `docker compose up -d --build --wait` |
-| Length | about 7,600 words in the whole file, tables included (sections 1 to 8: about 6,200) |
+| Length | about 8,300 words in the whole file, tables included, and about 6,650 in sections 1 to 8 (by `wc -w`, which also counts table pipes and symbols: about 9,450 and 7,550) |
 
 **Who owns what.** Each owner built the area, can explain every line of it, and answers for it in the defence.
 
@@ -80,7 +80,7 @@ is an event (B7): wallet credits, refunds, "order paid", notifications and ratin
 receiver is down.
 
 Two arrows are missing on purpose: nothing joins the gateway to Keycloak, because the gateway never judges a
-token (D4), and Notifications calls nobody (D2).
+token (D4), and Notifications calls no other service; it only fetches Keycloak's public keys (D2).
 
 **1.2 The containers.** Every container is named `edemand-<service>-1`. A **health check** is a command
 Docker runs at a fixed interval to ask whether a container is ready; `--wait` returns when all pass.
@@ -162,7 +162,7 @@ from our runs that would read differently under that alternative, and the tradeo
 **D2. Notifications out, fed only by events (B3, B7).**
 
 - *Claim.* Notifications is its own service that only consumes events and writes its own table. It calls
-  nobody, and nobody calls it while a request waits.
+  no other service (it only fetches Keycloak's public keys), and nobody calls it while a request waits.
 - *Alternative we rejected.* Keep notifications inside the monolith as a table written in the same
   transaction as each change. That is immediate and needs no broker.
 - *Evidence.* With Payments stopped for about 160 s, Notifications kept consuming its own queue, and its
@@ -263,6 +263,7 @@ traceparent: 00-<trace id>-<span id>-01
 | 201 + intent | created | no |
 | 200 + the same intent | the key was seen before; the stored intent is returned | no |
 | 400 | bad body, or `Idempotency-Key` ≠ `order_id` | no |
+| 409 | the same key with a different body: amount or customer differ from the stored intent (`services/payments/src/service.js`) | no |
 | 401 | missing or wrong internal token | no |
 | 5xx, timeout, network error | Payments down, slow or cut off | yes, up to 3 times |
 
@@ -302,7 +303,7 @@ starts late; `test/amqp-copies.test.js` keeps the three copies of that code iden
 - *Renaming or removing a field* is breaking. We would ship the new field beside the old one, or a new event
   type, and remove the old one only when no consumer reads it.
 
-Every receiving end validates its input with zod and answers 400 to an unknown shape, so a broken sender
+Every HTTP endpoint validates its input with zod and answers 400 to an unknown shape, so a broken sender
 fails loudly. Pact consumer-driven contracts for monolith → Payments (`POST /intents` 201 and 200,
 `GET /api/provider/wallet`) and monolith → Notifications (`GET /api/notifications`) run in
 `.github/workflows/contracts.yml`: the consumer job writes the pact files, and one job per provider verifies
@@ -397,9 +398,9 @@ The first failure stops the pass, so order is kept. For one gateway booking that
 
 | Moment | monolith (SQLite) | broker | payments (`pay_db`) |
 |---|---|---|---|
-| booking saved, 201 returned | order `pending`, intent ref copied | nothing yet | intent `requires_payment` |
-| customer pays (simulate) | order still `pending` | `payment.succeeded` in `booking.events` | intent succeeded, outbox row |
-| monolith consumer applies it | order `paid`, message id recorded | queue empty | unchanged |
+| booking saved, 201 returned | order `awaiting`, `payment_status` `pending`, intent ref copied | nothing yet | intent `requires_payment` |
+| customer pays (simulate) | `payment_status` still `pending` | `payment.succeeded` in `booking.events` | intent succeeded, outbox row |
+| monolith consumer applies it | `payment_status` `paid`, message id recorded | queue empty | unchanged |
 | provider completes with the OTP | order `completed`, `booking.completed` in outbox | event in `payments.events` and `notifications.events` | wallet unchanged |
 | payments consumer applies it | unchanged | queue empty | wallet credited once, message id recorded |
 
@@ -675,7 +676,7 @@ running stack; full output is in the named file or, for screenshots, our defence
 | E22 | Pact in `.github/workflows/contracts.yml` with `act` 0.2.99, 2026-12-05 | consumer 5/5, provider payments and provider notifications pass, exit 0; with `gateway_ref` renamed in Payments: payments provider job fails on the two `POST /intents` interactions (`missing the following keys: gateway_ref`), exit 1 | `docs/step6-observability-evidence.md` §4–5 |
 | E23 | memory, `docker stats` every ~2 s, summed over the eleven containers, Docker Desktop VM with 3.8 GiB (4,106,604,544 bytes), 2026-12-05 | fresh boot (`down -v`, `up --build --wait`, 184 s): peak 1,134 MiB; all four demo scripts right after: peak 1,215 MiB, of which keycloak 679, rabbitmq 177, payments 101, grafana 89, notifications 73, edemand 71, prometheus 56, notif-db 40, pay-db 30, jaeger 25, gateway 12; stack up 3 h, beats 1, 2, 4: peak 1,463 MiB (keycloak 773). The image build itself is not in these numbers | our run; README "The four demo scripts" |
 | E24 | Jaeger and Prometheus stopped, 2026-12-05 21:23 | `scripts/beat1-happy-path.sh` PASS in 5 s (order 8008 booked, paid, completed, wallet credited once, 4 notifications); catalog 200; 0 exporter error lines in the three apps' logs; both healthy again 11 s after `start`; the trace made during the outage was in Jaeger afterwards with 27 spans from edemand, payments and notifications; a trace from before the stop was not (in-memory storage); a new request's trace arrived within ~4 s; Prometheus targets all `up` again | our run |
-| E25 | `scripts/beat1-happy-path.sh` to `beat4-find-the-trace.sh`, 2026-12-05, after `docker compose down -v` and a fresh boot | beats 1 to 3 in order, all PASS (beat 1: order 8001; beat 2: drop and delay 1 intent each, down 503 after 1 s with order 8004 cancelled and 0 intents, slot rebooked; beat 3: 23 rows); beat 4 PASS on a second run; all four PASS again in the memory run (E23) | README "The four demo scripts" (recorded output) |
+| E25 | `scripts/beat1-happy-path.sh` to `beat4-find-the-trace.sh`, 2026-12-05, after `docker compose down -v` and a fresh boot | beats 1 to 3 in order, all PASS (beat 1: order 8001; beat 2: drop and delay 1 intent each, down 503 after 1 s with order 8004 cancelled and 0 intents, slot rebooked; beat 3: 23 rows); beat 4 PASS as the fourth run of that sequence; the README shows a later beat 4 run, made after the script was changed to retry printing the span trees (Jaeger once answered empty for a moment right after the check had found the trace); all four PASS again in the memory run (E23) | README "The four demo scripts" (recorded output) |
 
 ## Appendix B. What we have not built
 
