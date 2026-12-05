@@ -15,6 +15,67 @@ toward microservices. The bounded-context boundaries below **are** the future se
 
 ---
 
+## Step 6 — Area E: Observability and contract tests
+
+One request can now be followed across every service, as one trace and one id in the logs, and each
+service has a RED dashboard. Consumer-driven contracts pin the monolith → service boundaries in CI.
+Full report: [`docs/step6-observability-evidence.md`](docs/step6-observability-evidence.md).
+
+```
+apps ──OTLP/HTTP──▶ jaeger :16686          (traces; no OTel Collector)
+apps ◀──scrape 5 s── prometheus :9090 ◀── grafana :3001 (RED dashboard, anonymous Viewer)
+```
+
+| | What it does |
+|---|---|
+| Traces (E2, E3) | Both services: OpenTelemetry NodeSDK with http, express and pg instrumentation (`src/otel.js`). Monolith: Next 14's own spans plus `withTraceHeaders()` on every call to a service; `createIntent` opens one CLIENT span **per attempt**, so Step 5 retries show as sibling spans |
+| Across RabbitMQ (E4) | The outbox row stores the W3C trace context of the transaction that wrote it (`events.trace_context`, `outbox.trace_context`); `publish()` opens a PRODUCER span from it and puts `traceparent` in the AMQP headers; each consumer attempt is a CONSUMER span. request → outbox → broker → consumer is one trace |
+| Logs (E5) | Every log line in all three processes carries `request_id`, `trace_id`, `span_id`; `request_id` travels as W3C baggage, so a consumer's lines show the id of the request that caused the event. Responses carry `X-Trace-Id` |
+| Metrics (E6) | `prom-client` in all three: `http_server_request_duration_seconds{method, route, status_code}` (route is a **pattern**, never a raw path) and `messaging_process_duration_seconds{queue, type, outcome}` per consumer attempt. Dashboard `edemand-red`: per service, per route, per consumer |
+| Contracts (E7) | Pact: edemand → payments (`POST /intents` 201 then 200 for the same order, `GET /api/provider/wallet`) and edemand → notifications (`GET /api/notifications`, with and without data). Providers verify against the real app on real Postgres. No Pact Broker: pact files pass between CI jobs as an artifact |
+
+**Open it**
+
+| | URL |
+|---|---|
+| Jaeger | http://localhost:16686 — or `http://localhost:16686/trace/<X-Trace-Id>` from any response |
+| Grafana | http://localhost:3001/d/edemand-red (no login; admin / admin to edit) |
+| Prometheus | http://localhost:9090/targets — three targets, all `UP` |
+
+Tracing and scraping are best-effort: no app `depends_on` Jaeger or Prometheus, and
+`OTEL_SDK_DISABLED=true` turns tracing off. Jaeger keeps at most 5,000 traces in memory, Prometheus one
+day; both start empty after `docker compose down`.
+
+**Evidence script** (one booking and one completed job through the gateway; checks each is one trace
+in Jaeger across HTTP and RabbitMQ, that the trace id is in all three services' logs, the RED metrics in
+Prometheus and the Grafana dashboard; exit 0 = all PASS):
+
+```bash
+docker compose up -d --build --wait
+bash deploy/step6-evidence.sh          # ~30-60 s
+```
+
+**Tests and contracts**
+
+```bash
+node --test test/tracing.test.js test/metrics.test.js      # trace across the outbox, log fields, metrics
+npm run test:pact                                          # consumer: writes pacts/edemand-*.json
+docker compose --profile test up -d --wait test-db         # providers need Postgres:
+(cd services/payments      && DATABASE_URL=postgres://postgres:postgres@localhost:<port>/pay_test   npm run test:pact)
+(cd services/notifications && DATABASE_URL=postgres://postgres:postgres@localhost:<port>/notif_test npm run test:pact)
+```
+
+**CI with act** (`.github/workflows/contracts.yml`: consumer job → `pacts` artifact → one job per
+provider with a Postgres service). Stop the stack first, it needs the memory:
+
+```bash
+docker compose down
+act pull_request -W .github/workflows/contracts.yml \
+  -P ubuntu-latest=node:20-bookworm --artifact-server-path /tmp/act-artifacts
+```
+
+---
+
 ## Step 5 — Area D: Resilience
 
 The one synchronous call left, Booking → Payments `POST /intents`, now survives a slow, cut-off or
@@ -189,6 +250,29 @@ messages.
   `messageId = "payments:<id>"`, and publishes nothing while the broker is down.
 - The existing duplicate and race tests for the wallet credit (`booking.completed` delivered more than
   once, even concurrently) keep covering exactly-once effects in Payments.
+
+---
+
+## Step 3 — Area B: Security (Keycloak, per-service token checks, BOLA)
+
+Keycloak is the only token issuer; the shared HS256 secret is gone. Every process checks every token
+itself — the gateway only routes. Full report: [`docs/step3-security-evidence.md`](docs/step3-security-evidence.md).
+
+| | What it does |
+|---|---|
+| Keycloak (:8081) | realm `edemand` imported from `deploy/keycloak/edemand-realm.json`: the 7 seed users (same password), login client `web`, audiences `edemand-api` / `payments-api` / `notifications-api`, and the evidence-only clients `aud-test` (no API audience) and `expiry-test` (60 s tokens) |
+| Token check, all three processes | RS256 signature against the realm's JWKS, `iss`, **its own** `aud`, `exp`. Bad token → **401**; Keycloak unreachable → **503** |
+| Login / registration | the existing login routes and `edemand_token` cookie are kept; login is a Direct Access Grant to Keycloak. Registration inserts the monolith row, then creates the Keycloak user; if Keycloak refuses, the row is deleted again (compensation) |
+| Ownership | every owner check compares `(role, app_id)` — ids repeat across roles. A provider reads only their own wallet; a customer only their own transactions, intents and notifications |
+| BOLA fix (3.5) | `GET /api/jobs/:id` returned any job to any logged-in user. Now: a customer sees only their own jobs, a provider open jobs or jobs they bid on, an admin all; anything else is **403**. Attack and fix in `test/bola.test.js` |
+
+**Evidence script** (real Keycloak, through the gateway: valid, missing, forged ×2, wrong-audience and
+expired tokens on all three processes; 21 cases, exit 0 = all PASS):
+
+```bash
+docker compose up -d --build --wait
+bash deploy/keycloak/step3-evidence.sh   # ~70 s (waits for the 60 s token to expire)
+```
 
 ---
 

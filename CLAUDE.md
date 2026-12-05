@@ -150,6 +150,7 @@ PAYMENT_TIMEOUT_SECONDS=30 docker compose up -d --build --wait     # short saga 
 PAYMENT_TIMEOUT_SECONDS=30 bash deploy/rabbitmq/step4-evidence.sh  # ... then RabbitMQ / DLQ / saga evidence, ~2-3 min
 bash deploy/rabbitmq/amqp-robustness-evidence.sh   # consumers survive a broker restart mid-delivery + a DB blip, ~1-2 min
 bash deploy/step5-evidence.sh                      # Step 5: faults 1-3 on POST /intents + the 5.3 race, ~30 s
+bash deploy/step6-evidence.sh                      # Step 6: one trace across HTTP + RabbitMQ, logs, RED metrics, ~30-60 s
 docker compose down -v
 ```
 
