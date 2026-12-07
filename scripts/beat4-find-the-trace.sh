@@ -3,7 +3,7 @@
 # the logs of all three apps; plus its numbers in Prometheus / Grafana.
 #
 #   docker compose up -d --build --wait
-#   bash scripts/beat4-find-the-trace.sh              # ~20 s: makes a booking and completes a job
+#   bash scripts/beat4-find-the-trace.sh              # ~11 s: makes a booking and completes a job
 #   bash scripts/beat4-find-the-trace.sh <trace id>   # look up a trace you already have (e.g. from beat 1)
 #
 # Seam 1 (HTTP):     a gateway booking → edemand → POST /intents (one span per attempt) → payments → SQL

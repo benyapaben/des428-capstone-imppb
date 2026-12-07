@@ -65,10 +65,10 @@ again and in any order. They need bash, curl, node and Docker Compose; beat 3 al
 
 | Beat | Command | Shows | Time |
 |---|---|---|---|
-| 1 happy path | `bash scripts/beat1-happy-path.sh` | one booking paid and completed, across every boundary (B1–B8 on the dossier's map) | ~15 s |
-| 2 failure recovery | `bash scripts/beat2-failure-recovery.sh` | `POST /intents` survives a cut reply, a late reply and a down Payments, with exactly one intent each time | ~30 s |
+| 1 happy path | `bash scripts/beat1-happy-path.sh` | one booking paid and completed, across every boundary (B1–B8 on the dossier's map) | ~5 s |
+| 2 failure recovery | `bash scripts/beat2-failure-recovery.sh` | `POST /intents` survives a cut reply, a late reply and a down Payments, with exactly one intent each time | ~11 s |
 | 3 auth rejection | `bash scripts/beat3-auth-rejection.sh` | forged, wrong-audience and expired tokens get 401 from all three apps; the BOLA attack gets 403 | ~65 s (`SKIP_EXPIRY=1`: ~5 s) |
-| 4 find the trace | `bash scripts/beat4-find-the-trace.sh [trace id]` | one request as one trace in Jaeger across HTTP and RabbitMQ, the same id in all three apps' logs | ~20 s |
+| 4 find the trace | `bash scripts/beat4-find-the-trace.sh [trace id]` | one request as one trace in Jaeger across HTTP and RabbitMQ, the same id in all three apps' logs | ~11 s |
 
 **Expected output.** Recorded on 2026-12-05 after `docker compose down -v` and a fresh boot, running
 beats 1 → 3 in order (beat 1 gets order 8001); beat 4 is from a second run on the same stack. Days, order

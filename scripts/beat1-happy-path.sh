@@ -2,7 +2,7 @@
 # Beat 1 · happy path: one gateway booking, paid and completed, followed across every boundary.
 #
 #   docker compose up -d --build --wait
-#   bash scripts/beat1-happy-path.sh            # ~15 s
+#   bash scripts/beat1-happy-path.sh            # ~5 s
 #
 # Each line names the boundary the request crosses (B1-B8, the boundary map in docs/dossier.md):
 #   B1 client → gateway   B2 gateway → payments   B3 gateway → notifications   B4 gateway → monolith

@@ -7,14 +7,14 @@
 | Team | Team 5 (imppb): Chatyapa, Phattharathida, Proud, Pornphawit, Benyapa |
 | Repository | `benyapaben/des428-capstone-imppb`, submitted commit tagged `capstone-final` |
 | System | Bangkok Homeservice (code name `edemand`), two parts moved out (Payments & Wallet, Notifications), eleven containers |
-| One command | `docker compose up -d --build --wait` |
-| Length | about 8,400 words in the whole file, tables included, and about 6,700 in sections 1 to 8 (by `wc -w`, which also counts table pipes and symbols: about 9,600 and 7,550) |
+| One command | `bash scripts/init-env.sh && docker compose up -d --build --wait` |
+| Length | about 9,000 words in the whole file, tables included, and about 7,030 in sections 1 to 8 (by `wc -w`, which also counts table pipes and symbols: about 10,150 and 7,930) |
 
 **Who owns what.** Each owner built the area, can explain every line of it, and answers for it in the defence.
 
 | Area | Owner (student ID) | Answers for | Main files |
 |---|---|---|---|
-| A. Extract and route | Chatyapa Maneesuwan (6622781399) | both extracted services and their databases, the gateway's routes, Booking's call to Payments and its compensation | `services/payments/`, `services/notifications/`, `gateway/nginx.conf`, `lib/http/upstream.js` |
+| A. Extract and route | Chatyapa Maneesuwan (6622781399) | both extracted services and their databases, the gateway's routes, Booking's call to Payments and its compensation | `services/payments/`, `services/notifications/`, `gateway/nginx.conf`, `lib/http/upstream.js`, `lib/clients/notifications.js` |
 | B. Secure | Phattharathida Yimphoung (6622772356) | the Keycloak realm, the token check in all three processes, ownership checks, the BOLA fix | `deploy/keycloak/edemand-realm.json`, `lib/http/auth.js`, `lib/http/jwks.js`, `services/*/src/http.js`, `deploy/keycloak/step3-evidence.sh` |
 | C. Keep data correct | Proud Pitugkittikul (6622770665) | the outboxes, the relays, RabbitMQ topology, idempotent consumers, the DLQs, the saga | `lib/outbox/`, `lib/amqp/connection.js`, `services/*/src/amqp.js`, `services/payments/src/relay.js`, `test/saga.test.js`, `deploy/rabbitmq/step4-evidence.sh`, `deploy/rabbitmq/amqp-robustness-evidence.sh` |
 | D. Survive failure | Pornphawit Sakunasing (6622770590) | the timeout and retries on `POST /intents`, the fault switches, the wallet race | `lib/clients/payments.js`, `services/payments/src/faults.js`, `services/payments/test/race.test.js`, `deploy/step5-evidence.sh` |
@@ -62,9 +62,11 @@ one SQLite file, in eight bounded contexts. We moved two out. Figure 1 is the sy
  └──────────────────────────────────────────────────────────────────────┘
  keycloak :8081 ── B5: all three apps fetch its keys and check every token themselves
  jaeger :16686 · prometheus :9090 · grafana :3001 ── B10: spans pushed, /metrics pulled
+ monolith pages ── B11: /provider/wallet, /provider/dashboard → payments; /notifications → notifications
+                  (synchronous reads, direct inside the network, with the user's token)
 ```
 
-*Figure 1. Our boundary map: eleven containers, one door, ten boundaries (B1 to B10). Section 2 gives an
+*Figure 1. Our boundary map: eleven containers, one door, eleven boundaries (B1 to B11). Section 2 gives an
 account of each.*
 
 **1.1 Reading the map.** Every request from outside enters through one door, the **gateway**, on port 8080.
@@ -75,7 +77,8 @@ other parts must react to travel as **events** through RabbitMQ, the **message b
 
 A **solid line** is a synchronous HTTP call: the caller waits, so a failure on the other side becomes the
 caller's failure. We kept solid lines only where a person waits: browser to gateway, gateway to the route's
-owner, and Booking to Payments for the payment intent the booking response must contain (B6). Everything else
+owner, Booking to Payments for the payment intent the booking response must contain (B6), and three pages that
+show a service's data while the user waits (B11). Everything else
 is an event (B7): wallet credits, refunds, "order paid", notifications and ratings wait in a queue if their
 receiver is down.
 
@@ -98,14 +101,14 @@ Docker runs at a fixed interval to ask whether a container is ready; `--wait` re
 | prometheus | Prometheus 2.55.1, 256 MB cap, 1-day retention | scrapes `/metrics` every 5 s | 9090 | `/-/ready`, 10 s |
 | grafana | Grafana 11.3.1, 256 MB cap | the provisioned RED dashboard | 3001 | `/api/health`, 10 s |
 
-**1.3 What each part owns.** Figure 1's lines B1 to B10 are explained in the ledger (2.1). A part *owns* a fact when it is the only part allowed to change it.
+**1.3 What each part owns.** Figure 1's lines B1 to B11 are explained in the ledger (2.1). A part *owns* a fact when it is the only part allowed to change it.
 
 | Part | Owns | Does not own |
 |---|---|---|
 | gateway | the route table; the 404 for internal paths; its own health line | any data; any token decision |
 | monolith | users' rows, catalog, providers, orders and slots, jobs and bids, reviews; the outbox; a copy of `gateway_ref` and `payment_status` | intents, wallets, notifications: only by HTTP or events |
 | payments | `payment_intents` (with `customer_id`, `provider_id`), `transactions`, `provider_wallets`, `webhook_events`, its `outbox` | orders: it learns of them only by event |
-| notifications | `notifications` | everything else; it never calls another part |
+| notifications | `notifications` | everything else; it calls no other service, only fetches Keycloak's public keys |
 | Keycloak | credentials, clients, signing keys, token lifetime (12 h) | what a token may do inside a service |
 | RabbitMQ | messages in flight, in durable quorum queues | what a message means; retry rules are in the consumers |
 
@@ -124,7 +127,7 @@ A **boundary decision** records where one part ends, what may cross, why, and at
 |---|---|---|---|
 | **B1** front door: client to gateway | every outside request, HTTP on 8080 | callers never learn which part answers, so a part can move out with its old URLs | one more hop; gateway down means nothing gets in |
 | **B2** payments seam: gateway to payments | intents (sync), simulate, webhook, wallet, transactions | money has its own invariants (one intent per order, one credit per job) and transactions | Booking crosses the network to take a payment (B6) |
-| **B3** notifications seam: gateway to notifications | list and mark-read of a user's notifications | nobody waits for a notification, so it can live behind a queue | a second service and database for a feature with no business rules |
+| **B3** notifications seam: gateway to notifications | list and mark-read of a user's notifications | notifications are written only from events, so producing them can live behind a queue; only reading the inbox is synchronous (B11) | a second service and database for a feature with no business rules |
 | **B4** the remnant: gateway to monolith | everything not moved | strangler fig: old code serves until a part moves out | a new extracted route missing from `nginx.conf` lands on the monolith |
 | **B5** token check in every app | a bearer token on every call; Keycloak's public keys into each app | no service trusts the hop in front; each checks signature, issuer, its audience, expiry | a check per call; a hard dependency on Keycloak's keys (6.1) |
 | **B6** Booking to Payments, synchronous | `POST /intents` with `Idempotency-Key = order_id` | the booking response must carry a payment reference | a network call that needs timeout, retries and compensation (6.3) |
@@ -132,6 +135,7 @@ A **boundary decision** records where one part ends, what may cross, why, and at
 | **B8** one database per service | nothing: no service reads another's tables | a shared database would tie together again what the seam split | no join of orders with intents; the monolith copies payment status |
 | **B9** internal routes closed at the door | nothing: `/api/internal/` and `/api/metrics` get 404 | a leaked internal token must not open them from the internet | operators call them from inside the network |
 | **B10** observability | spans pushed; metrics pulled every 5 s | one request can be followed across all three apps | three more containers; traces kept in memory |
+| **B11** monolith pages to services, synchronous reads | `GET /api/provider/wallet` for `/provider/wallet` and `/provider/dashboard`, `GET /api/notifications` for `/notifications`, called directly inside the network with the user's cookie as `Bearer` and `cache: 'no-store'` (`lib/clients/`) | a page that shows a service's data asks the service, never its tables | the page shows "temporarily unavailable" while the service is down; covered by the Pact contracts (E22) |
 | **K1** kept: Booking and Bidding together | nothing: both write `slot_holds` | the double-book guard `UNIQUE(provider_id, service_date, slot_time)` needs one database | they still deploy with the monolith |
 | **K2** kept: Catalog and Provider Profile in the monolith | nothing crosses; ratings already arrive by event | a third service would fix no pain we measured | catalog changes ship with the monolith |
 
@@ -162,7 +166,8 @@ from our runs that would read differently under that alternative, and the tradeo
 **D2. Notifications out, fed only by events (B3, B7).**
 
 - *Claim.* Notifications is its own service that only consumes events and writes its own table. It calls
-  no other service (it only fetches Keycloak's public keys), and nobody calls it while a request waits.
+  no other service (it only fetches Keycloak's public keys), and no part calls it while handling a booking
+  or a payment; only the inbox page reads it while the user waits (B11).
 - *Alternative we rejected.* Keep notifications inside the monolith as a table written in the same
   transaction as each change. That is immediate and needs no broker.
 - *Evidence.* With Payments stopped for about 160 s, Notifications kept consuming its own queue, and its
@@ -247,8 +252,9 @@ profile, bookings, jobs and bids, reviews, admin. `POST /api/bookings` replays i
 | 200 `{"status":"ok"}` | `GET /gateway/health` | read, `gateway/nginx.conf` |
 | 502 / 504 | 502 when the upstream is not listening (connect limit 2 s); 504 when it does not answer within 15 s | E19 (502 in 0.002 s; 504 at 15.0 s; a 9.5 s answer still 200) |
 
-**3.5 The internal contract: `POST /intents`.** This is the only synchronous call from the monolith to a
-service, made after the booking transaction commits (`lib/clients/payments.js`).
+**3.5 The internal contract: `POST /intents`.** This is the only synchronous call from the monolith that
+changes data in a service, made after the booking transaction commits (`lib/clients/payments.js`). The other
+synchronous calls are the page reads of B11, which use the public endpoints in 3.1 and 3.2.
 
 ```
 POST http://payments:4002/intents
@@ -337,7 +343,7 @@ check (4.3).
 |---|---|---|
 | Signature against Keycloak's public keys | forged payload or attacker's key → 401 `signature verification failed` | E1 |
 | Audience must contain *this* app's API | `aud-test` token → 401 `missing required "aud" claim` | E1 |
-| Expiry (no clock tolerance: `jose` default, none configured) | the same 60 s token, after 52 s of waiting past its life → 401 `"exp" claim timestamp check failed` | E1 |
+| Expiry (no clock tolerance: `jose` default, none configured) | the same 60 s token, after the script waited 52 s for it to expire → 401 `"exp" claim timestamp check failed` | E1 |
 | Issuer pinned to `http://localhost:8081/realms/edemand` | wrong issuer → 401 | E15 (tests) |
 | Keycloak's keys unreachable | 503, never a silent pass | `test/keycloak-auth.test.js` |
 
@@ -368,7 +374,7 @@ required a login, so any customer could read another customer's job: title, desc
 |---|---|---|---|
 | `/api/payments/webhook` | anyone who holds the webhook secret | the payment gateway calls it server to server | one shared secret; replays are harmless (`gateway_event_id UNIQUE`) |
 | `POST /intents`, `/internal/*`, `/metrics` on the services | containers inside the network | service-to-service and scraping | one shared `INTERNAL_TOKEN` for all callers (G4) |
-| Keycloak admin (`admin/admin`), RabbitMQ UI (`guest/guest`), Grafana (anonymous viewer, `admin/admin`) | anyone on the laptop | seeded logins for the demo | demo values that protect nothing real; they are committed defaults in `docker-compose.yml`, not a git-ignored `.env` (G3) |
+| Keycloak admin, RabbitMQ UI, Grafana admin (Grafana also lets anyone view) | whoever has this machine's `.env` | operators need them | their passwords, like every secret, are random per machine in the git-ignored `.env`; none is in a committed file (E28) |
 
 The fault switches are internal-only and bounded (at most a 60 s delay or a 10-minute outage).
 
@@ -435,7 +441,7 @@ With a cold connection pool the test passed against the broken code (E18); it no
 | 2 | `POST /intents` (sync, same key every attempt) | every attempt failed: cancel (`payment_unavailable`), release the slots, emit `booking.cancelled` so Payments voids any intent it did create; the caller gets 503 |
 | 3 | `payment.succeeded` marks the order paid | a later cancel emits `booking.cancelled`, and Payments refunds |
 | timeout | unpaid after `PAYMENT_TIMEOUT_SECONDS` (900 by default): the sweeper `lib/outbox/saga.js` cancels (`payment_timeout`) | slots released, intent voided |
-| late payment | `payment.succeeded` after the cancel: recorded as paid, then a second `booking.cancelled` (`late_payment`) | Payments refunds; the order ends `refunded` |
+| late payment | `payment.succeeded` after the cancel: recorded as paid, then a second `booking.cancelled` (`late_payment`) | Payments refunds; the order stays `cancelled` with `payment_status` `refunded` |
 
 With a 30 s timeout, the sweeper cancelled the unpaid order 8003 and its slot was booked again (E2). The timeout re-reads
 the order inside the write lock (`onlyIfUnpaid`), so a payment that lands first wins; Payments' refund and void
@@ -468,7 +474,7 @@ the code and tests only.
 | a service database, a few seconds | nothing | the handler is retried in-process for about 15.5 s | processed when the DB is back; nothing dead-lettered | recorded by `amqp-robustness-evidence.sh` (E12) |
 | a poison message | nothing | retried, redelivered, then moved to `<queue>.dlq`; the queue keeps draining | someone reads the DLQ | recorded, E2 |
 | the customer never pays | the slot is held | the saga cancels after the timeout | slot released, intent voided | recorded, E2 |
-| a payment arrives after the order was cancelled | nothing | Booking records it as paid and emits a second `booking.cancelled` (`late_payment`) | Payments refunds; the order ends `refunded` | read, `test/saga.test.js` |
+| a payment arrives after the order was cancelled | nothing | Booking records it as paid and emits a second `booking.cancelled` (`late_payment`) | Payments refunds; the order stays `cancelled` with `payment_status` `refunded` | read, `test/saga.test.js` |
 | Keycloak | new logins and registrations 503; requests 503 once the cached keys are needed again | the monolith keeps its cached keys until an unknown key id; the services follow `jose`'s cache | start Keycloak | read, `lib/http/jwks.js`, tests |
 | Jaeger or Prometheus | nothing: bookings, payments and notifications all work | no app depends on them; the apps hold finished spans and, after a ~40 s outage, delivered them once Jaeger was back; metrics are simply not scraped meanwhile | start them; traces stored before the stop are gone (memory storage), how long the apps can hold spans we did not measure | recorded, E24 |
 
@@ -530,7 +536,7 @@ with error 57014 and frees its connection instead of holding it forever (E20, PR
 This is the section to open when something is broken and we are not there.
 
 **7.1 Before you start.** You need Docker with Compose v2 (Docker Desktop running, on Windows or macOS), and
-bash, curl and node for the evidence scripts (Git Bash on Windows). Ports 8080, 8081, 3000, 3001, 5672, 15672,
+bash, curl and node for the evidence and demo scripts, plus openssl for beat 3 (Git Bash on Windows). Ports 8080, 8081, 3000, 3001, 5672, 15672,
 9090 and 16686 must be free. Outside Docker the monolith needs **Node 20** (`.nvmrc`): the pinned
 `better-sqlite3` does not install on Node 24. Memory is not the constraint: with Docker given 3.8 GiB, the
 eleven containers peaked at 1,215 MiB through a fresh boot and all four demo scripts, and at 1,463 MiB after
@@ -541,8 +547,10 @@ three hours up, well inside the brief's 8 GB (E23). Keycloak alone is about half
 ```bash
 git clone https://github.com/benyapaben/des428-capstone-imppb.git capstone-clean
 cd capstone-clean
-docker compose up -d --build --wait
+bash scripts/init-env.sh && docker compose up -d --build --wait
 ```
+
+`scripts/init-env.sh` writes `.env` (git-ignored) with random secrets; compose refuses to start without it.
 
 `--wait` returns only when every health check passes. **Always pass `--build`**: the images contain a copy of
 the source, so without it an old image runs old code, which is how our first Step 3 run failed (E14).
@@ -553,18 +561,18 @@ every seam: as `nong@example.com` book with gateway payment (order
 OTP. The wallet then shows the credit and the customer's notifications show the messages (7.8).
 
 **7.4 Reset to first boot.** `docker compose down -v`. The monolith reseeds SQLite on every boot, so the first
-booking is 8001 again.
+booking is 8001 again. For new secrets, also `rm .env` before the one command.
 
 **7.5 Screens, ports and seeded logins.**
 
 | Address | What it is | Login |
 |---|---|---|
 | `http://localhost:8080` | the application, through the gateway | `nong@example.com` (customer), `sparkle@example.com` (provider), `admin@edemand.test`; password `eDemand-2026!` |
-| `http://localhost:8081/admin` | Keycloak console | `admin` / `admin` |
-| `http://localhost:15672` | RabbitMQ management | `guest` / `guest` |
+| `http://localhost:8081/admin` | Keycloak console | `admin` / `KEYCLOAK_ADMIN_PASSWORD` in `.env` |
+| `http://localhost:15672` | RabbitMQ management | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` in `.env` |
 | `http://localhost:16686` | Jaeger | none |
 | `http://localhost:9090/targets` | Prometheus targets | none |
-| `http://localhost:3001` | Grafana, "eDemand RED: rate, errors, duration" | anonymous viewer, or `admin` / `admin` |
+| `http://localhost:3001` | Grafana, "eDemand RED: rate, errors, duration" | anonymous viewer, or `admin` / `GRAFANA_ADMIN_PASSWORD` in `.env` |
 
 **7.6 The four demo scripts.** These are the four beats the brief asks for, in `scripts/`. Each talks to the
 running stack only through the gateway, prints one row per check, and ends with `PASS` (exit 0) or `FAIL`
@@ -573,12 +581,13 @@ expected output is in the README ("The four demo scripts").
 
 | Beat | Command | What it proves | Our run (E25) |
 |---|---|---|---|
-| 1 happy path | `bash scripts/beat1-happy-path.sh` | one gateway booking paid and completed, each row naming the boundary it crosses (B1 to B8): login, catalog, booking with its intent in `pay_db`, payment, `payment.succeeded` marking the order paid, completion with the OTP, the wallet credited once, the customer's notifications | PASS, 10 rows; order 8001 on a fresh boot |
-| 2 failure recovery | `bash scripts/beat2-failure-recovery.sh` | `POST /intents` survives the three fault switches: drop and delay give 201 with exactly one intent after a retry; down gives 503 after the retries, the order cancelled with 0 intents, and the same slot booked again once Payments is back | PASS, 5 rows, about 30 s |
+| 1 happy path | `bash scripts/beat1-happy-path.sh` | one gateway booking paid and completed, each row naming the boundary it crosses (B1 to B8): login, catalog, booking with its intent in `pay_db`, payment, `payment.succeeded` marking the order paid, completion with the OTP, the wallet credited once, the customer's notifications | PASS, 10 rows, about 5 s; order 8001 on a fresh boot |
+| 2 failure recovery | `bash scripts/beat2-failure-recovery.sh` | `POST /intents` survives the three fault switches: drop and delay give 201 with exactly one intent after a retry; down gives 503 after the retries, the order cancelled with 0 intents, and the same slot booked again once Payments is back | PASS, 5 rows, about 11 s |
 | 3 auth rejection | `bash scripts/beat3-auth-rejection.sh` | no token, two forged tokens, a wrong-audience token and an expired token each get 401 from payments, notifications and the monolith; the BOLA attack on `GET /api/jobs/:id` gets 403 | PASS, 23 rows, about 65 s (`SKIP_EXPIRY=1`: about 5 s) |
-| 4 find the trace | `bash scripts/beat4-find-the-trace.sh [trace id]` | a booking is one trace from edemand through `POST /intents` to payments; completing a job is one trace through `publish booking.completed` to both consumers; the same `trace_id` is in all three apps' logs; Prometheus counts the route as a pattern | PASS, 4 checks, with both span trees printed |
+| 4 find the trace | `bash scripts/beat4-find-the-trace.sh [trace id]` | a booking is one trace from edemand through `POST /intents` to payments; completing a job is one trace through `publish booking.completed` to both consumers; the same `trace_id` is in all three apps' logs; Prometheus counts the route as a pattern | PASS, 4 checks, about 11 s, with both span trees printed |
 
-Beat 4 also takes a trace id, for example the one beat 1 prints, and shows that trace. The longer evidence
+All four passed again on a clean clone of `main` (E27). Beat 4 also takes a trace id, for example the one
+beat 1 prints, and shows that trace. The longer evidence
 scripts behind each step stay as they were: `deploy/step2-evidence.sh` (E8–E10),
 `deploy/keycloak/step3-evidence.sh` (E1), `deploy/rabbitmq/step4-evidence.sh` (E2; start the stack with
 `PAYMENT_TIMEOUT_SECONDS=30` or its saga-timeout row is skipped), `deploy/rabbitmq/amqp-robustness-evidence.sh`
@@ -676,7 +685,7 @@ running stack; full output is in the named file or, for screenshots, our defence
 | E8 | `step2-evidence.sh` on `main` at `00caaa3`, 2026-12-04, ALL PASS: Payments, then Notifications, stopped | Payments down: 20 × `/api/services` all 200; wallet 504 after 2 s; gateway booking 503 after 10 s, same slot rebooked 201. Notifications down: catalog 200, booking 201, inbox 504 | `docs/step2-extraction-evidence.md` |
 | E9 | gateway routing, same run | 11 public routes each answered by the expected upstream (nginx `upstream=`); `/api/internal/events` and `/api/metrics` 404 from nginx; 6 old UI URLs 200 with service data | `docs/step2-extraction-evidence.md` |
 | E10 | moved tables, same run | `git grep` of `lib/modules` for the five table names: 0; no `CREATE TABLE` for them in the SQLite file; first booking 8001 with 1 intent in `pay_db` | `docs/step2-extraction-evidence.md`; `test/schema-split.test.js` |
-| E11 | monolith suite on `main` at `cf8d23f` | 119 tests, 119 pass, 0 fail (rerun 2026-12-02) | `node --test test/*.test.js` |
+| E11 | monolith suite on `main` at `cf8d23f`, rerun at `439a82d` | 119 tests, 119 pass, 0 fail (2026-12-02; again 2026-12-07) | `node --test test/*.test.js` |
 | E12 | `amqp-robustness-evidence.sh`, fresh clone of `main` at `9993886`, 2026-12-05 | ALL PASS, 6 rows: after a RabbitMQ restart payments and notifications keep running, reconnect by themselves, process both events and drain their queues; after a `pay-db` outage payments keeps running, `booking.cancelled` is processed once the database is back (retried in-process), and `payments.events.dlq` stays 0 | `docs/step4-evidence.md` §5.1 |
 | E13 | a database blip dead-lettered real events before PR #13 | found in Step 4 runs; fixed by in-process retries | PR #13; `docs/step4-evidence.md` §3 (4.5) |
 | E14 | first Step 3 run failed | `invalid algorithm` from stale images; fresh clone passed 21/21 | team run log; slide "Our judgement" |
@@ -688,10 +697,12 @@ running stack; full output is in the named file or, for screenshots, our defence
 | E20 | service suites on `fix/db-statement-timeout` (PR #20, merged as `c9bf24b`), 2026-12-04 | payments 44/44, notifications 19/19; new `db-timeout.test.js`: `SHOW statement_timeout` = `300ms`, `pg_sleep(2)` cancelled with 57014, pool usable afterwards | `services/*/test/db-timeout.test.js` |
 | E21 | `deploy/step6-evidence.sh` on `main` with the Area E code, 2026-12-05, two runs ALL PASS | 3 scrape targets up; `/api/metrics` 404 at the gateway; one booking = one trace edemand → `POST /intents` → payments (23 spans); one completed job = one trace through `publish booking.completed` to `process booking.completed` in payments and notifications; that `trace_id` in all three apps' logs; RED series for all three; routes as patterns; Grafana `edemand-red` provisioned | `docs/step6-observability-evidence.md` §1–3 |
 | E22 | Pact in `.github/workflows/contracts.yml` with `act` 0.2.99, 2026-12-05 | consumer 5/5, provider payments and provider notifications pass, exit 0; with `gateway_ref` renamed in Payments: payments provider job fails on the two `POST /intents` interactions (`missing the following keys: gateway_ref`), exit 1 | `docs/step6-observability-evidence.md` §4–5 |
-| E23 | memory, `docker stats` every ~2 s, summed over the eleven containers, Docker Desktop VM with 3.8 GiB (4,106,604,544 bytes), 2026-12-05 | fresh boot (`down -v`, `up --build --wait`, 184 s): peak 1,134 MiB; all four demo scripts right after: peak 1,215 MiB, of which keycloak 679, rabbitmq 177, payments 101, grafana 89, notifications 73, edemand 71, prometheus 56, notif-db 40, pay-db 30, jaeger 25, gateway 12; stack up 3 h, beats 1, 2, 4: peak 1,463 MiB (keycloak 773). The image build itself is not in these numbers | our run; README "The four demo scripts" |
+| E23 | memory, `docker stats` every ~2 s, summed over the eleven containers, Docker Desktop VM with 3.8 GiB (4,106,604,544 bytes), 2026-12-05 | fresh boot (`down -v`, `up --build --wait`, 184 s): peak 1,134 MiB; all four demo scripts right after: peak 1,215 MiB, of which keycloak 679, rabbitmq 177, payments 101, grafana 89, notifications 73, edemand 71, prometheus 56, notif-db 40, pay-db 30, jaeger 25, gateway 12; stack up 3 h, beats 1, 2, 4: peak 1,463 MiB (keycloak 773). The image build itself is not in these numbers | our run (`docker stats` samples, not stored in the repository) |
 | E24 | Jaeger and Prometheus stopped, 2026-12-05 21:23 | `scripts/beat1-happy-path.sh` PASS in 5 s (order 8008 booked, paid, completed, wallet credited once, 4 notifications); catalog 200; 0 exporter error lines in the three apps' logs; both healthy again 11 s after `start`; the trace made during the outage was in Jaeger afterwards with 27 spans from edemand, payments and notifications; a trace from before the stop was not (in-memory storage); a new request's trace arrived within ~4 s; Prometheus targets all `up` again | our run |
 | E25 | `scripts/beat1-happy-path.sh` to `beat4-find-the-trace.sh`, 2026-12-05, after `docker compose down -v` and a fresh boot | beats 1 to 3 in order, all PASS (beat 1: order 8001; beat 2: drop and delay 1 intent each, down 503 after 1 s with order 8004 cancelled and 0 intents, slot rebooked; beat 3: 23 rows); beat 4 PASS as the fourth run of that sequence; the README shows a later beat 4 run, made after the script was changed to retry printing the span trees (Jaeger once answered empty for a moment right after the check had found the trace); all four PASS again in the memory run (E23) | README "The four demo scripts" (recorded output) |
 | E26 | a poison `booking.completed` (no payload) published to `edemand.events` on a fresh stack, `main` at `9993886`, 2026-12-05 | `payments.events.dlq` = 1 after 62 s, polled every 2 s; this matches 4 deliveries × about 15.5 s of in-process retries | `docs/step4-evidence.md` §5.2 |
+| E27 | clean-clone rehearsal, 2026-12-05 21:56–21:59: `docker compose down -v --rmi local` removed every container, volume and locally built image of the project, then `git clone` of `main` at `9993886` into a new folder | `docker compose up -d --build --wait` exit 0 in 83 s, all 11 containers healthy; beats 1 to 4 PASS in 4, 11, 63 and 11 s (beat 1 order 8001, beat 2 orders 8002 to 8005, beat 4 order 8006). Base images and Docker's build cache were still on the machine, so a first-ever build takes longer (184 s in E23) | our run |
+| E28 | secrets only in `.env`, branch `fix/secrets-env`, 2026-12-07 | without `.env` compose refuses (`required variable … is missing a value`); `scripts/init-env.sh` writes 7 random secrets and the RabbitMQ user name, mode `-rw-------`, git-ignored, and keeps an existing `.env`; after `down -v` the stack boots healthy in 100 s; Keycloak `edemand-backend` with the `.env` secret 200, with the old committed one 401 (so the realm placeholder is filled); registration 201; Keycloak `admin/admin` 401, RabbitMQ `guest/guest` 401, Grafana `admin/admin` only the anonymous viewer (admin API 403); beats 1 to 4, `step4` (SKIP_OUTAGE), `step5` and `amqp-robustness` evidence all PASS; suites: monolith 119/119, payments 44/44, notifications 19/19; with one secret emptied, payments and notifications stop at start (`INTERNAL_TOKEN is not set`) and edemand exits 1 (`FATAL: WEBHOOK_SECRET not set`) | our run |
 
 ## Appendix B. What we have not built
 
@@ -700,7 +711,6 @@ leave holes in the numbering; the closed ones are listed after the table.
 
 | ID | Gap | What the brief asks | What we would do |
 |---|---|---|---|
-| G3 | demo secrets are committed defaults in `docker-compose.yml` | constraints: secrets come from a git-ignored `.env` | move them to `.env`, commit `.env.example` |
 | G4 | one shared `INTERNAL_TOKEN` for every internal caller | least privilege between services | a client-credentials token per service, or mTLS |
 | G5 | no overall deadline across the retries of `createIntent` (the gateway's own time limits were added in PR #18, E19) | area D: a timeout on every call across a seam | a total budget in `createIntent` |
 | G7 | nothing replays or alerts on the DLQs | operating the event path | a replay tool and a Grafana alert on DLQ depth |
@@ -708,7 +718,7 @@ leave holes in the numbering; the closed ones are listed after the table.
 
 **Closed since the first draft:** G1, the Pact contracts and their workflow are on `main` and pass under
 `act` (E22); G2, one booking and one completed job recorded as single traces, with the dashboard (E21); G10,
-`docs/step4-evidence.md` merged in PR #14.
+`docs/step4-evidence.md` merged in PR #14; G3, every secret now comes from a git-ignored `.env` (E28).
 
 ## AI-use statement
 
@@ -716,5 +726,3 @@ We used an AI assistant (Claude) to help write and review code and tests, to wri
 and the README sections, to explain concepts back to us, and to check this report's grammar and its facts
 against the repository. The boundary decisions and the four-part defences (D1 to D5) are our own reasoning,
 and every number and trace comes from our own recorded runs (Appendix A).
-<!-- Team: keep the last sentence only if it is true. If the AI drafted any defence, say so here and rewrite
-that defence in your own words before submitting. -->
