@@ -6,10 +6,13 @@ name: edemand
 #   docker compose --profile test run --rm notifications-test   (needs test-db)
 #   docker compose --profile test run --rm payments-test        (needs test-db)
 # Step 6 — Area E: Jaeger http://localhost:16686 · Prometheus http://localhost:9090 ·
-#   Grafana http://localhost:3001 (admin / admin)
+#   Grafana http://localhost:3001 (admin / the GRAFANA_ADMIN_PASSWORD in .env)
+#
+# Secrets come only from .env, which `bash scripts/init-env.sh` generates (git-ignored); every
+# ${NAME:?...} below makes compose refuse to start without it. .env.example lists the names.
 
 x-shared-env: &shared-env
-  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-edemand-internal-token}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:?run bash scripts/init-env.sh first}
 
 # Step 3: how every process verifies a user's Keycloak token (issuer pinned in the keycloak service
 # below). There is no shared JWT secret any more: Keycloak alone holds the signing key.
@@ -61,10 +64,10 @@ services:
       OTEL_SERVICE_NAME: edemand
       KEYCLOAK_URL: http://keycloak:8080   # login (token endpoint) + registration (admin API)
       JWT_AUDIENCE: edemand-api
-      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-edemand-backend-secret}
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:?run bash scripts/init-env.sh first}
       PAYMENTS_URL: http://payments:4002
       NOTIFICATIONS_URL: http://notifications:4001
-      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_URL: amqp://${RABBITMQ_USER:?run bash scripts/init-env.sh first}:${RABBITMQ_PASSWORD:?run bash scripts/init-env.sh first}@rabbitmq:5672
     depends_on:
       keycloak: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
@@ -85,8 +88,8 @@ services:
       <<: [*shared-env, *keycloak-env, *otel-env]
       OTEL_SERVICE_NAME: notifications
       JWT_AUDIENCE: notifications-api
-      DATABASE_URL: postgres://postgres:postgres@notif-db:5432/notif_db
-      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}@notif-db:5432/notif_db
+      AMQP_URL: amqp://${RABBITMQ_USER:?run bash scripts/init-env.sh first}:${RABBITMQ_PASSWORD:?run bash scripts/init-env.sh first}@rabbitmq:5672
     depends_on:
       notif-db: { condition: service_healthy }
       keycloak: { condition: service_healthy }
@@ -100,10 +103,10 @@ services:
       <<: [*shared-env, *keycloak-env, *otel-env]
       OTEL_SERVICE_NAME: payments
       JWT_AUDIENCE: payments-api
-      DATABASE_URL: postgres://postgres:postgres@pay-db:5432/pay_db
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-edemand-webhook-secret}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}@pay-db:5432/pay_db
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?run bash scripts/init-env.sh first}
       SEED_PROVIDER_IDS: "1,2,3"
-      AMQP_URL: amqp://guest:guest@rabbitmq:5672
+      AMQP_URL: amqp://${RABBITMQ_USER:?run bash scripts/init-env.sh first}:${RABBITMQ_PASSWORD:?run bash scripts/init-env.sh first}@rabbitmq:5672
       # Step 5 fault switches for POST /intents (0 = off); also settable at runtime via /internal/faults
       FAULT_DROP_REPLIES: ${FAULT_DROP_REPLIES:-0}
       FAULT_DELAY_REPLIES: ${FAULT_DELAY_REPLIES:-0}
@@ -118,20 +121,23 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: notif_db
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}
     healthcheck: *pg-health
 
   pay-db:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: pay_db
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}
     healthcheck: *pg-health
 
 
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
-    ports: ["5672:5672", "15672:15672"]   # 15672 = web UI, guest / guest
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?run bash scripts/init-env.sh first}   # also the management UI login (no guest/guest)
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?run bash scripts/init-env.sh first}
+    ports: ["5672:5672", "15672:15672"]   # 15672 = web UI, RABBITMQ_USER / RABBITMQ_PASSWORD in .env
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -148,14 +154,16 @@ services:
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run bash scripts/init-env.sh first}
+      # read by the realm import: the edemand-backend client's secret is "${KEYCLOAK_ADMIN_CLIENT_SECRET}" there
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:?run bash scripts/init-env.sh first}
       KC_HOSTNAME: http://localhost:8081
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HEALTH_ENABLED: "true"
     volumes:
       - ./deploy/keycloak/edemand-realm.json:/opt/keycloak/data/import/edemand-realm.json:ro
     ports:
-      - "8081:8080"   # admin console: http://localhost:8081/admin (admin / admin)
+      - "8081:8080"   # admin console: http://localhost:8081/admin (admin / KEYCLOAK_ADMIN_PASSWORD in .env)
     healthcheck:
       # The image has no curl/wget: talk HTTP to the management port (9000) over bash /dev/tcp.
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
@@ -202,7 +210,7 @@ services:
     image: grafana/grafana:11.3.1
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run bash scripts/init-env.sh first}
       GF_AUTH_ANONYMOUS_ENABLED: "true"     # the marker can open the dashboard without logging in
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_ANALYTICS_REPORTING_ENABLED: "false"
@@ -213,7 +221,7 @@ services:
       - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3001:3000"                 # http://localhost:3001 (admin / admin); :3000 is the monolith
+      - "3001:3000"                 # http://localhost:3001 (admin / GRAFANA_ADMIN_PASSWORD in .env); :3000 is the monolith
     depends_on:
       prometheus: { condition: service_healthy }
       jaeger: { condition: service_healthy }
@@ -238,7 +246,7 @@ services:
     profiles: ["test"]
     image: postgres:16-alpine
     environment:
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}
     volumes:
       - ./deploy/test-db-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck: *pg-health
@@ -249,7 +257,7 @@ services:
       context: ./services/notifications
       target: test
     environment:
-      DATABASE_URL: postgres://postgres:postgres@test-db:5432/notif_test
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}@test-db:5432/notif_test
     depends_on:
       test-db: { condition: service_healthy }
 
@@ -259,6 +267,6 @@ services:
       context: ./services/payments
       target: test
     environment:
-      DATABASE_URL: postgres://postgres:postgres@test-db:5432/pay_test
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?run bash scripts/init-env.sh first}@test-db:5432/pay_test
     depends_on:
       test-db: { condition: service_healthy }

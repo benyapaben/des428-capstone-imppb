@@ -15,7 +15,8 @@ cd "$(dirname "$0")/../.." || exit 2
 GW="${GW:-http://localhost:8080}"
 KC="${KC:-http://localhost:8081}"
 RMQ="${RMQ:-http://localhost:15672}"
-RMQ_AUTH="${RMQ_AUTH:-guest:guest}"
+# RabbitMQ management login: RMQ_AUTH if set, else RABBITMQ_USER / RABBITMQ_PASSWORD from .env
+RMQ_AUTH="${RMQ_AUTH:-$(sed -n 's/^RABBITMQ_USER=//p' .env 2>/dev/null):$(sed -n 's/^RABBITMQ_PASSWORD=//p' .env 2>/dev/null)}"
 TOKEN_URL="$KC/realms/edemand/protocol/openid-connect/token"
 USER_EMAIL="${USER_EMAIL:-nong@example.com}"      # a seeded customer
 PASSWORD='eDemand-2026!'                          # SEED_PASSWORD (lib/db/seed.js)

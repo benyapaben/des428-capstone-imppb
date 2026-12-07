@@ -35,7 +35,7 @@ monolith DB id of *that role's* table, so compare `(role, app_id)`) and `role`, 
 cookie. The issuer is pinned with `KC_HOSTNAME`, so it is
 **`http://localhost:8081/realms/edemand` everywhere**, even for tokens fetched inside the network;
 containers fetch JWKS from `http://keycloak:8080/realms/edemand/protocol/openid-connect/certs`.
-Admin console: http://localhost:8081/admin (`admin` / `admin`). `edemand`, `payments` and
+Admin console: http://localhost:8081/admin (`admin` / `KEYCLOAK_ADMIN_PASSWORD` from `.env`). `edemand`, `payments` and
 `notifications` `depends_on` it (healthy) and get `KEYCLOAK_ISSUER` / `JWKS_URL` from
 `x-keycloak-env`; `edemand` also gets `KEYCLOAK_URL` (token + admin API) and the service-account
 secret. Users registered at runtime live only as long as the Keycloak container (they survive a

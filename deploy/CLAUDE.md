@@ -3,6 +3,7 @@
 ## Running the full system
 
 ```bash
+bash scripts/init-env.sh                                    # once per machine: writes the git-ignored .env
 docker compose up -d --build --wait                         # gateway on http://localhost:8080
 docker compose --profile test run --rm --build test                 # monolith suite (services faked)
 docker compose --profile test run --rm --build notifications-test   # real Postgres (test-db)
@@ -15,6 +16,17 @@ bash deploy/step5-evidence.sh                      # Step 5: faults 1-3 on POST 
 bash deploy/step6-evidence.sh                      # Step 6: one trace across HTTP + RabbitMQ, logs, RED metrics, ~30-60 s
 docker compose down -v
 ```
+
+**Secrets live only in `.env`** (G3). `scripts/init-env.sh` writes it with random values and never
+overwrites an existing one; `.env.example` (committed) lists the names. Every secret in
+`docker-compose.yml` is `${NAME:?...}`, so compose refuses to start without `.env`. The realm import reads
+`${KEYCLOAK_ADMIN_CLIENT_SECRET}` from the keycloak container's environment. In the apps, `secretEnv()` in
+each `config.js` returns the env value; its fixed fallback is only for tests and `npm run dev`. With
+`NODE_ENV=production` (the images) the services throw at start and the monolith exits from
+`instrumentation.js` (not at import, because `next build` runs with `NODE_ENV=production` too). Postgres and
+RabbitMQ take their password only when the volume is first created: after a new `.env`, `docker compose
+down -v`. Evidence scripts read the RabbitMQ login from `.env` (or `RMQ_AUTH`). Never add a `${NAME:-default}`
+for a secret.
 
 ## Evidence scripts
 
@@ -52,7 +64,7 @@ extracted routes don't exist there). Services: `gateway`, `edemand`, `notificati
 
 Observability (Step 6, configs in `deploy/observability/`): `jaeger` (UI :16686; apps send OTLP/HTTP to
 `http://jaeger:4318`, no OTel Collector), `prometheus` (:9090, scrapes `edemand:3000/api/metrics`,
-`payments:4002/metrics`, `notifications:4001/metrics` every 5 s), `grafana` (:3001, admin / admin, anonymous Viewer; Prometheus + Jaeger datasources are
+`payments:4002/metrics`, `notifications:4001/metrics` every 5 s), `grafana` (:3001, `admin` / `GRAFANA_ADMIN_PASSWORD` from `.env`, anonymous Viewer; Prometheus + Jaeger datasources are
 provisioned with uids `prometheus` / `jaeger`, dashboards load from
 `deploy/observability/grafana/dashboards/*.json`). None of them is a `depends_on` of an app — tracing or
 scraping being down must never fail a request. Grafana logs `plugin xychart is already registered` on

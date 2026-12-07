@@ -37,7 +37,7 @@ Browser ──▶ nginx gateway :8080  (gateway/nginx.conf)
              ├─ ^~ /api/internal/  → 404 (service-to-service only)
              └─ everything else ───────────────────────────────▶ monolith (repo root)   :3000  Next.js + SQLite
 
-RabbitMQ :5672 (management UI :15672, guest/guest) — events between the three processes (Step 4);
+RabbitMQ :5672 (management UI :15672, login from `.env`) — events between the three processes (Step 4);
 the gateway is not involved. Only POST /intents (monolith → Payments) is still a direct HTTP call.
 ```
 
