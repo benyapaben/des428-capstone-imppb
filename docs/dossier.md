@@ -500,8 +500,21 @@ shows jittered waits such as 136, 373 and 438 ms (E7). Against code without the 
 faults 1 to 3 and the race case (E5).
 
 **6.4 Hardening the event path.** In our first Step 4 runs a few seconds of database outage sent real events to
-the DLQ, because every exception was an immediate nack (E13). Since PR #13 a failing handler is retried
-in-process first, and a closed channel or lost connection is logged and reconnected, not thrown.
+the DLQ, because every exception was an immediate nack (E13). Since PR #13:
+
+- A **failing handler** is retried in-process first: 5 times with doubling backoff (500 ms base, about 15.5 s
+  total), so a brief database outage does not spend the broker's delivery limit. Only after all in-process
+  retries fail is the message nacked for redelivery.
+- **`ack`/`nack` on a closed channel** is caught and logged, never thrown: the broker redelivers, and the inbox
+  deduplicates.
+- A **failed publish** (no broker confirm within 5 s) drops the cached connection so the next relay tick
+  reconnects — except when the broker has the connection blocked (memory/disk alarm), because a new connection
+  would be blocked too.
+- A **lost connection, closed channel or cancelled consumer** triggers a reconnect after 2 s.
+
+With both service databases paused and RabbitMQ restarted mid-delivery, Payments and Notifications stayed up,
+reconnected by themselves, and drained their queues once the databases resumed; a `booking.cancelled` that
+arrived during a pay-db outage was processed once the database was back, with nothing dead-lettered (E12).
 
 **6.5 What we chose not to build, and why.** A **circuit breaker** stops calling a service that keeps failing.
 We have none. Our one synchronous call already fails fast when Payments answers 503 (about 1 s in fault 3),
