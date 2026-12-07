@@ -4,7 +4,7 @@
 # payments, notifications and the monolith. Then the BOLA attack on GET /api/jobs/:id gets 403.
 #
 #   docker compose up -d --build --wait
-#   bash scripts/beat3-auth-rejection.sh         # ~70 s: it waits for a 60 s token to expire
+#   bash scripts/beat3-auth-rejection.sh         # ~65 s: it waits for a 60 s token to expire
 #   SKIP_EXPIRY=1 bash scripts/beat3-auth-rejection.sh    # ~5 s, without the expired-token rows
 #
 # Tokens: "web" is the normal login client; "aud-test" issues tokens with no API audience; "expiry-test"

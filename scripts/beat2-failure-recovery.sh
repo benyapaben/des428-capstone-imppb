@@ -3,7 +3,7 @@
 # three fault switches, and every write happens exactly once.
 #
 #   docker compose up -d --build --wait
-#   bash scripts/beat2-failure-recovery.sh       # ~30 s
+#   bash scripts/beat2-failure-recovery.sh       # ~11 s
 #
 #   fault 1 drop   Payments saves the intent, then cuts the connection → the monolith retries with the
 #                  same Idempotency-Key (= order id) and gets the saved intent back: 201, 1 intent
