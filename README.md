@@ -16,11 +16,15 @@ documentation follows from "What it is".
 15672, 9090 and 16686 free):
 
 ```bash
-docker compose up -d --build --wait
+bash scripts/init-env.sh && docker compose up -d --build --wait
 ```
 
-`--wait` returns when every health check passes. Always pass `--build`: the images contain a copy of
-the source, so without it an old image runs old code.
+`scripts/init-env.sh` writes `.env` with fresh random secrets for this machine (internal token, webhook
+secret, Keycloak client secret and admin password, Postgres, RabbitMQ and Grafana passwords). `.env` is
+git-ignored: no secret is in a committed file, and `.env.example` lists the names only. Compose refuses to
+start without it. Running the script again keeps the existing `.env`. `--wait` returns when every health
+check passes. Always pass `--build`: the images contain a copy of the source, so without it an old image
+runs old code.
 
 **Reset to first boot** (every database, queue and trace starts empty; the first booking is order 8001
 again):
@@ -30,15 +34,18 @@ docker compose down -v
 docker compose up -d --build --wait
 ```
 
+New secrets as well: `docker compose down -v && rm .env`, then the one command again (`down -v` matters:
+Postgres and RabbitMQ take a password only when their volume is first created).
+
 **Open it**
 
 | Address | What | Login |
 |---|---|---|
 | http://localhost:8080 | the shop, through the gateway (the only way in) | seeded logins below |
-| http://localhost:8081/admin | Keycloak console | `admin` / `admin` |
-| http://localhost:15672 | RabbitMQ management | `guest` / `guest` |
+| http://localhost:8081/admin | Keycloak console | `admin` / `KEYCLOAK_ADMIN_PASSWORD` from `.env` |
+| http://localhost:15672 | RabbitMQ management | `RABBITMQ_USER` / `RABBITMQ_PASSWORD` from `.env` |
 | http://localhost:16686 | Jaeger (traces) | none |
-| http://localhost:3001/d/edemand-red | Grafana RED dashboard | none (viewer), `admin` / `admin` to edit |
+| http://localhost:3001/d/edemand-red | Grafana RED dashboard | none (viewer); `admin` / `GRAFANA_ADMIN_PASSWORD` from `.env` to edit |
 | http://localhost:9090/targets | Prometheus scrape targets | none |
 
 **Seeded logins** (password for all: `eDemand-2026!`)
@@ -240,7 +247,7 @@ apps ◀──scrape 5 s── prometheus :9090 ◀── grafana :3001 (RED das
 | | URL |
 |---|---|
 | Jaeger | http://localhost:16686 — or `http://localhost:16686/trace/<X-Trace-Id>` from any response |
-| Grafana | http://localhost:3001/d/edemand-red (no login; admin / admin to edit) |
+| Grafana | http://localhost:3001/d/edemand-red (no login; `admin` / `GRAFANA_ADMIN_PASSWORD` from `.env` to edit) |
 | Prometheus | http://localhost:9090/targets — three targets, all `UP` |
 
 Tracing and scraping are best-effort: no app `depends_on` Jaeger or Prometheus, and
@@ -398,7 +405,7 @@ transitions are conditional, so a repeated `booking.cancelled` is harmless.
 
 ```bash
 docker compose up -d --build --wait      # now also starts RabbitMQ
-# RabbitMQ management UI: http://localhost:15672   (guest / guest)
+# RabbitMQ management UI: http://localhost:15672   (RABBITMQ_USER / RABBITMQ_PASSWORD from .env)
 npm test                                 # monolith suite: in-memory DB, fake broker, no sockets
 docker compose --profile test run --rm --build payments-test
 docker compose --profile test run --rm --build notifications-test
